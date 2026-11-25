@@ -353,6 +353,9 @@ func (w *Window) Destroy() error {
 	w.callbacks.character = nil
 	w.callbacks.charmods = nil
 	w.callbacks.drop = nil
+	w.callbacks.touch = nil
+	// The touches end without events, since their callback is cleared with the others.
+	w.touches = touchState{}
 	// The native hooks first, so that nothing fires into the app while the
 	// platform window is torn down; the rest of the state goes after it.
 	w.native.text, w.native.drag, w.native.composition = nil, nil, nil

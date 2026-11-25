@@ -149,6 +149,21 @@ func (w *Window) inputScroll(xoffset, yoffset, line float64, mods ModifierKey, p
 	}
 }
 
+// inputTouch reports a touch phase at x and y in client pixels.
+func (w *Window) inputTouch(id int, phase TouchPhase, x, y float64) {
+	if w.callbacks.touch != nil {
+		w.callbacks.touch(w, id, phase, x, y)
+	}
+}
+
+// endTouches ends the touches that are down, in ascending ID order, with a TouchEnded
+// for each at its last position.
+func (w *Window) endTouches() {
+	for _, e := range w.touches.cancelAll() {
+		w.inputTouch(e.id, TouchEnded, e.x, e.y)
+	}
+}
+
 func (w *Window) inputMouseClick(button MouseButton, action Action, mods ModifierKey) {
 	if button < 0 || button > MouseButtonLast {
 		return
@@ -589,6 +604,20 @@ func (w *Window) SetScrollCallback(cbfun ScrollCallback) (ScrollCallback, error)
 	}
 	old := w.callbacks.scroll
 	w.callbacks.scroll = cbfun
+	return old, nil
+}
+
+// SetTouchCallback sets the touch callback. Setting nil ends the touches that are
+// down, with a TouchEnded for each through the old callback.
+func (w *Window) SetTouchCallback(cbfun TouchCallback) (TouchCallback, error) {
+	if !_glfw.initialized {
+		return nil, NotInitialized
+	}
+	old := w.callbacks.touch
+	if cbfun == nil {
+		w.endTouches()
+	}
+	w.callbacks.touch = cbfun
 	return old, nil
 }
 

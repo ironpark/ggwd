@@ -591,6 +591,58 @@ func (w *Window) maximizeWindowManually() error {
 	return nil
 }
 
+// handlePointerMessage feeds a pointer message to the touch state and delivers the
+// touch phase that it makes. It reports whether the message is consumed.
+func (w *Window) handlePointerMessage(uMsg uint32, wParam _WPARAM, lParam _LPARAM) bool {
+	var msg pointerMessage
+	switch uMsg {
+	case _WM_POINTERDOWN:
+		msg = pointerDown
+	case _WM_POINTERUPDATE:
+		msg = pointerUpdate
+	case _WM_POINTERUP:
+		msg = pointerUp
+	case _WM_POINTERCAPTURECHANGED:
+		msg = pointerCaptureChanged
+	default:
+		return false
+	}
+
+	if w.callbacks.touch == nil {
+		return false
+	}
+	id, flags, x, y := decodePointer(uintptr(wParam), uintptr(lParam))
+	var ptype uint32
+	var typeErr error
+	if msg == pointerDown {
+		// Only a down makes the pointer type call. Any other message names a touch that
+		// is in the state.
+		ptype, typeErr = _GetPointerType(uint32(id))
+	}
+
+	var cx, cy float64
+	if msg != pointerCaptureChanged {
+		// The message has screen coordinates. The callback gets client pixels.
+		pos := _POINT{x: int32(x), y: int32(y)}
+		if err := _ScreenToClient(w.platform.handle, &pos); err == nil {
+			cx, cy = float64(pos.x), float64(pos.y)
+		} else if lx, ly, ok := w.touches.position(int(id)); ok && msg != pointerDown {
+			// The error is not recorded, because the loop would stop for it. A touch that
+			// is down keeps its last position. A down is not consumed.
+			cx, cy = lx, ly
+		} else {
+			return false
+		}
+	}
+
+	// The callback is set, as checked above.
+	ev, reported, consumed := pointerTouch(&w.touches, msg, int(id), flags, cx, cy, ptype, typeErr, true)
+	if reported {
+		w.inputTouch(ev.id, ev.phase, ev.x, ev.y)
+	}
+	return consumed
+}
+
 func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) uintptr /*_LRESULT*/ {
 	window := handleToWindow[hWnd]
 	if window == nil {
@@ -1284,6 +1336,29 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 				return 0
 			}
 			return 1
+		}
+
+	case _WM_CANCELMODE:
+		// The system cancels the touches that are down, so they end here.
+		window.endTouches()
+
+	case _WM_ENABLE:
+		// A disabled window gets no more touches, so the touches that are down end here.
+		if wParam == 0 {
+			window.endTouches()
+		}
+
+	case _WM_SHOWWINDOW:
+		// A hidden window gets no more touches, so the touches that are down end here.
+		if wParam == 0 {
+			window.endTouches()
+		}
+
+	case _WM_POINTERDOWN, _WM_POINTERUPDATE, _WM_POINTERUP, _WM_POINTERCAPTURECHANGED:
+		// A touch with a callback returns 0 here, without DefWindowProc. The default
+		// procedure is what makes mouse messages from a touch, so none come for it.
+		if window.handlePointerMessage(uMsg, wParam, lParam) {
+			return 0
 		}
 
 	case _WM_DROPFILES:

@@ -33,6 +33,25 @@ func glfwModifiers(mods glfw.ModifierKey) KeyModifiers {
 	return KeyModifiers{Shift: mods&glfw.ModShift != 0, Ctrl: mods&glfw.ModControl != 0, Alt: mods&glfw.ModAlt != 0, Meta: mods&glfw.ModSuper != 0}
 }
 
+// The touch callback passes glfw's phases on as ui's, so the values must match.
+// A difference makes the index out of range, which does not compile.
+var _ = [1]struct{}{}[int(TouchPhaseBegan)-int(glfw.TouchBegan)]
+var _ = [1]struct{}{}[int(TouchPhaseMoved)-int(glfw.TouchMoved)]
+var _ = [1]struct{}{}[int(TouchPhaseEnded)-int(glfw.TouchEnded)]
+
+// touchCallback returns the touch callback of a window, or nil when the app did not ask for
+// touch events. Windows makes no mouse events from a touch that the callback takes, so the
+// callback exists only with RunOptions.TouchEvents. Other platforms never call it.
+func touchCallback(u *glfwBackend, aw AppWindow, enabled bool) glfw.TouchCallback {
+	if !enabled {
+		return nil
+	}
+	return func(w *glfw.Window, id int, phase glfw.TouchPhase, x, y float64) {
+		x, y = u.cursorPositionInDIP(x, y)
+		u.ui.pushEvent(TouchEvent{Window: aw, ID: TouchID(id), Phase: TouchPhase(phase), X: x, Y: y})
+	}
+}
+
 func (u *glfwBackend) registerInputCallbacks() error {
 	aw := u.appWindow()
 
@@ -94,6 +113,14 @@ func (u *glfwBackend) registerInputCallbacks() error {
 		u.ui.pushEvent(ScrollEvent{Window: aw, X: xoff, Y: yoff, Line: line, Modifiers: glfwModifiers(mods), Phase: ScrollPhase(phase), Precise: precise})
 	}); err != nil {
 		return err
+	}
+
+	// Touch events are opt-in: see touchCallback.
+	touchEvents := u.ui.runOptions != nil && u.ui.runOptions.TouchEvents
+	if cb := touchCallback(u, aw, touchEvents); cb != nil {
+		if _, err := u.window.SetTouchCallback(cb); err != nil {
+			return err
+		}
 	}
 
 	if _, err := u.window.SetCursorPosCallback(func(w *glfw.Window, x, y float64, mods glfw.ModifierKey) {

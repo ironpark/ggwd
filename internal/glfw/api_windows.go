@@ -274,6 +274,7 @@ const (
 	_WGL_TRANSPARENT_INDEX_VALUE_ARB                           = 0x203B
 	_WGL_TRANSPARENT_RED_VALUE_ARB                             = 0x2037
 	_WGL_TYPE_RGBA_ARB                                         = 0x202B
+	_WM_CANCELMODE                                             = 0x001F
 	_WM_CAPTURECHANGED                                         = 0x0215
 	_WM_CHAR                                                   = 0x0102
 	_WM_CLOSE                                                  = 0x0010
@@ -285,6 +286,7 @@ const (
 	_WM_DROPFILES                                              = 0x0233
 	_WM_DWMCOMPOSITIONCHANGED                                  = 0x031E
 	_WM_DWMCOLORIZATIONCOLORCHANGED                            = 0x0320
+	_WM_ENABLE                                                 = 0x000A
 	_WM_ENDSESSION                                             = 0x0016
 	_WM_ENTERMENULOOP                                          = 0x0211
 	_WM_ENTERSIZEMOVE                                          = 0x0231
@@ -315,12 +317,17 @@ const (
 	_WM_MOVE                                                   = 0x0003
 	_WM_NCCREATE                                               = 0x0081
 	_WM_PAINT                                                  = 0x000f
+	_WM_POINTERCAPTURECHANGED                                  = 0x024C
+	_WM_POINTERDOWN                                            = 0x0246
+	_WM_POINTERUP                                              = 0x0247
+	_WM_POINTERUPDATE                                          = 0x0245
 	_WM_QUIT                                                   = 0x0012
 	_WM_RBUTTONDOWN                                            = 0x0204
 	_WM_RBUTTONUP                                              = 0x0205
 	_WM_SETCURSOR                                              = 0x0020
 	_WM_SETFOCUS                                               = 0x0007
 	_WM_SETICON                                                = 0x0080
+	_WM_SHOWWINDOW                                             = 0x0018
 	_WM_SIZE                                                   = 0x0005
 	_WM_SIZING                                                 = 0x0214
 	_WM_SYSCHAR                                                = 0x0106
@@ -824,6 +831,7 @@ var (
 	procGetLayeredWindowAttributes    = user32.NewProc("GetLayeredWindowAttributes")
 	procGetMessageTime                = user32.NewProc("GetMessageTime")
 	procGetMonitorInfoW               = user32.NewProc("GetMonitorInfoW")
+	procGetPointerType                = user32.NewProc("GetPointerType")
 	procGetRawInputData               = user32.NewProc("GetRawInputData")
 	procGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
 	procGetSystemMetricsForDpi        = user32.NewProc("GetSystemMetricsForDpi")
@@ -1374,6 +1382,16 @@ func _GetDpiForMonitor(hmonitor _HMONITOR, dpiType _MONITOR_DPI_TYPE) (dpiX, dpi
 		return 0, 0, fmt.Errorf("glfw: GetDpiForMonitor failed: %w", handleError(windows.Handle(uint32(r))))
 	}
 	return dpiX, dpiY, nil
+}
+
+// _GetPointerType returns the pointer type of a pointer ID, such as PT_TOUCH.
+func _GetPointerType(id uint32) (uint32, error) {
+	var pointerType uint32
+	r, _, e := procGetPointerType.Call(uintptr(id), uintptr(unsafe.Pointer(&pointerType)))
+	if int32(r) == 0 && !errors.Is(e, windows.ERROR_SUCCESS) {
+		return 0, fmt.Errorf("glfw: GetPointerType failed: %w", e)
+	}
+	return pointerType, nil
 }
 
 func _GetRawInputData(hRawInput _HRAWINPUT, uiCommand uint32, pData unsafe.Pointer, pcbSize *uint32) (uint32, error) {
