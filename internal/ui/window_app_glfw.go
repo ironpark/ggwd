@@ -51,9 +51,11 @@ func (u *UserInterface) RunApp(app App, options *RunOptions) error {
 			return err
 		}
 		var n int
-		u.mainThread.Call(func() {
+		if err := u.mainThread.Call(func() {
 			n = len(u.windows)
-		})
+		}); err != nil {
+			return err
+		}
 		if n == 0 {
 			return RegularTermination
 		}

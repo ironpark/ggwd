@@ -58,6 +58,11 @@ type userInterfaceImpl struct {
 
 	unfocusedNextWake time.Time
 
+	// activeBeforeIdle reports whether at least one window was drawable since the last idle
+	// host.Trim call, so Trim runs once on transitioning into the all-hidden/minimized state.
+	// activeBeforeIdle must be accessed from the loop goroutine.
+	activeBeforeIdle bool
+
 	// initMonitor is the monitor a window is created on unless it is given a position.
 	initMonitor atomic.Pointer[Monitor]
 
@@ -118,7 +123,7 @@ func (u *UserInterface) runOnMainThread(f func()) {
 	if u.waitingEvents.Load() {
 		u.wakeLoop()
 	}
-	u.mainThread.Call(f)
+	_ = u.mainThread.Call(f)
 }
 
 func (u *UserInterface) KeyName(key Key) string {

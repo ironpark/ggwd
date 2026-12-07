@@ -504,7 +504,7 @@ func (c *eventContext) setSurface(surface *host.Surface) {
 // renderFrame runs one frame if one was requested, or regardless when force is set. It returns
 // whether the frame ran; the caller decides whether that frame is presented.
 func (c *eventContext) renderFrame(screenWidth, screenHeight int, deviceScaleFactor float64, force bool) (ran bool, err error) {
-	if screenWidth == 0 || screenHeight == 0 {
+	if screenWidth <= 0 || screenHeight <= 0 {
 		return false, nil
 	}
 	if !force && !c.frameRequested.Load() {
@@ -523,7 +523,10 @@ func (c *eventContext) renderFrame(screenWidth, screenHeight int, deviceScaleFac
 		}
 	}()
 
-	screen := f.Screen(c.surface, screenWidth, screenHeight)
+	screen, ok := f.Screen(c.surface, screenWidth, screenHeight)
+	if !ok {
+		return false, nil
+	}
 	if err := c.app.HandleEvent(FrameEvent{
 		Window:    c.window,
 		Screen:    screen,

@@ -53,17 +53,23 @@ func (u *UserInterface) runMultiThread(options *RunOptions, initMain func() erro
 	var wg errgroup.Group
 
 	// Run the loop's goroutine. The renderer's own thread starts at the renderer's initialization.
-	wg.Go(func() error {
+	wg.Go(func() (err error) {
 		defer cancel()
 		// The loop terminates the renderer as it ends; this stops it when the initialization fails.
-		defer host.Terminate()
+		defer func() {
+			if termErr := host.Terminate(); termErr != nil {
+				err = errors.Join(err, termErr)
+			}
+		}()
 
-		var err error
-		u.mainThread.Call(func() {
-			err = initMain()
-		})
-		if err != nil {
-			return err
+		var initErr error
+		if callErr := u.mainThread.Call(func() {
+			initErr = initMain()
+		}); callErr != nil {
+			return callErr
+		}
+		if initErr != nil {
+			return initErr
 		}
 
 		return u.loopFrames(start)
@@ -75,10 +81,17 @@ func (u *UserInterface) runMultiThread(options *RunOptions, initMain func() erro
 	return wg.Wait()
 }
 
-func (u *UserInterface) runSingleThread(options *RunOptions, initMain func() error, start func() error) error {
+func (u *UserInterface) runSingleThread(options *RunOptions, initMain func() error, start func() error) (err error) {
 	// Initialize the main thread first so the thread is available at u.run (#809).
 	u.mainThread = thread.NewNoopThread()
 	u.renderOnMainThread = true
+
+	// The loop terminates the renderer as it ends; this stops it when the initialization fails.
+	defer func() {
+		if termErr := host.Terminate(); termErr != nil {
+			err = errors.Join(err, termErr)
+		}
+	}()
 
 	if err := initMain(); err != nil {
 		return err
@@ -114,7 +127,7 @@ func (u *UserInterface) initGraphicsOnMainThread(options *RunOptions) error {
 		GraphicsLibrary: options.GraphicsLibrary,
 		ColorSpace:      options.ColorSpace,
 		SingleThread:    u.renderOnMainThread,
-		MainThread:      u.mainThread.Call,
+		MainThread:      func(f func()) { _ = u.mainThread.Call(f) },
 	}); err != nil {
 		return err
 	}
@@ -395,8 +408,10 @@ func (u *UserInterface) loopFrames(start func() error) (err error) {
 	go u.watchSystemColorMode(colorCtx)
 	defer func() {
 		u.setRunning(false)
-		host.Terminate()
-		u.mainThread.Call(func() {
+		if termErr := host.Terminate(); termErr != nil {
+			err = errors.Join(err, termErr)
+		}
+		_ = u.mainThread.Call(func() {
 			// Mark the termination before terminating GLFW so that a concurrent-safe API
 			// like ScheduleFrame stops touching GLFW's state before it is destroyed.
 			u.setTerminated()
@@ -584,11 +599,12 @@ type windowFrame struct {
 func (u *UserInterface) updateFrame() error {
 	var unfocused = true
 	var monitorChanged bool
+	var anyActive bool
 	var frames []windowFrame
 	var closing []*glfwBackend
 
 	var err error
-	if u.mainThread.Call(func() {
+	if callErr := u.mainThread.Call(func() {
 		if err = u.pumpEvents(); err != nil {
 			return
 		}
@@ -623,7 +639,8 @@ func (u *UserInterface) updateFrame() error {
 				return
 			}
 			userVisible := w.userVisible.Load()
-			present := shouldPresentFrame(visible == glfw.True && !occluded, w.bufferOnceSwapped, userVisible)
+			basePresent := shouldPresentFrame(visible == glfw.True && !occluded, w.bufferOnceSwapped, userVisible)
+			present := basePresent
 			if isWaylandPlatform() {
 				present = present && w.canPresent()
 			}
@@ -657,6 +674,12 @@ func (u *UserInterface) updateFrame() error {
 				return
 			}
 
+			// Ignore Wayland's transient frame-callback pacing (canPresent) when deciding
+			// whether a window is actively drawable, so normal animations do not trim caches.
+			if (basePresent && !w.state().minimized && sw > 0 && sh > 0) || offscreenTarget {
+				anyActive = true
+			}
+
 			if isWaylandPlatform() {
 				if w.surface != nil {
 					w.surface.SetWindowState(host.WindowState{Hidden: !present})
@@ -686,7 +709,10 @@ func (u *UserInterface) updateFrame() error {
 				refreshRate:       m.RefreshRate(),
 			})
 		}
-	}); err != nil {
+	}); callErr != nil {
+		return callErr
+	}
+	if err != nil {
 		return err
 	}
 
@@ -699,14 +725,16 @@ func (u *UserInterface) updateFrame() error {
 			}
 		}
 		var destroyErr error
-		u.mainThread.Call(func() {
+		if callErr := u.mainThread.Call(func() {
 			for _, w := range closing {
 				if e := w.destroyWindowOnMainThread(); e != nil {
 					destroyErr = e
 					return
 				}
 			}
-		})
+		}); callErr != nil {
+			return callErr
+		}
 		if destroyErr != nil {
 			return destroyErr
 		}
@@ -774,16 +802,28 @@ func (u *UserInterface) updateFrame() error {
 		// Arm wl_surface.frame on the main thread strictly before host.Flush(true)
 		// submits eglSwapBuffers (EGL) or vkQueuePresentKHR (Vulkan), unifying
 		// Wayland frame pacing across both renderers without cross-thread proxies.
-		u.mainThread.Call(func() {
+		if callErr := u.mainThread.Call(func() {
 			for _, f := range frames {
 				if f.presented {
 					f.window.armFrameCallback()
 				}
 			}
-		})
+		}); callErr != nil {
+			return callErr
+		}
 	}
 	if err := u.pacer.flushCommandsAndWait(needsSwapBuffers, refreshRate); err != nil {
 		return err
+	}
+
+	// Reclaim idle GPU/CPU pools once when all windows transition into hidden/minimized/occluded.
+	if len(frames) > 0 {
+		if anyActive {
+			u.activeBeforeIdle = true
+		} else if u.activeBeforeIdle {
+			u.activeBeforeIdle = false
+			_ = host.Trim()
+		}
 	}
 
 	for _, f := range frames {
@@ -792,7 +832,7 @@ func (u *UserInterface) updateFrame() error {
 		}
 		w := f.window
 		w.bufferOnceSwappedOnce.Do(func() {
-			u.mainThread.Call(func() {
+			_ = u.mainThread.Call(func() {
 				w.bufferOnceSwapped = true
 			})
 		})

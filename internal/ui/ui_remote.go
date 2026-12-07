@@ -163,14 +163,21 @@ func (r *remoteUI) runApp(app App, options *RunOptions) error {
 	ctx, cancel := stdcontext.WithCancel(stdcontext.Background())
 	defer cancel()
 	var wg errgroup.Group
-	wg.Go(func() error {
+	wg.Go(func() (err error) {
 		defer cancel()
-		var err error
-		mt.Call(func() {
-			err = host.Init(&host.Options{MainThread: mt.Call})
-		})
-		if err != nil {
-			return err
+		defer func() {
+			if termErr := host.Terminate(); termErr != nil {
+				err = errors.Join(err, termErr)
+			}
+		}()
+		var initErr error
+		if callErr := mt.Call(func() {
+			initErr = host.Init(&host.Options{MainThread: func(f func()) { _ = mt.Call(f) }})
+		}); callErr != nil {
+			return callErr
+		}
+		if initErr != nil {
+			return initErr
 		}
 		return r.loop(app)
 	})
@@ -190,12 +197,14 @@ func (r *remoteUI) releaseSharedMemory() {
 }
 
 // loop runs the app's events and frames until its window closes or the viewer goes away.
-func (r *remoteUI) loop(app App) error {
+func (r *remoteUI) loop(app App) (err error) {
 	u := r.u
 	u.setRunning(true)
 	defer func() {
 		u.setRunning(false)
-		host.Terminate()
+		if termErr := host.Terminate(); termErr != nil {
+			err = errors.Join(err, termErr)
+		}
 		u.setTerminated()
 	}()
 	go r.read()
@@ -369,22 +378,25 @@ func (r *remoteUI) frame(input uint64) error {
 	if err != nil {
 		return err
 	}
-	screen := f.Screen(r.surface, cfg.PixelWidth, cfg.PixelHeight)
+	screen, ok := f.Screen(r.surface, max(0, cfg.PixelWidth), max(0, cfg.PixelHeight))
 	r.input, r.presented = input, false
-	herr := r.u.app.HandleEvent(FrameEvent{
-		Window:    w,
-		Screen:    screen,
-		Scale:     cfg.Scale,
-		Kept:      r.surface.Kept(),
-		SetDamage: r.surface.SetDamage,
-	})
+	var herr error
+	if ok {
+		herr = r.u.app.HandleEvent(FrameEvent{
+			Window:    w,
+			Screen:    screen,
+			Scale:     cfg.Scale,
+			Kept:      r.surface.Kept(),
+			SetDamage: r.surface.SetDamage,
+		})
+	}
 	if err := f.End(); err != nil {
 		return err
 	}
 	if herr != nil {
 		return herr
 	}
-	if _, err := host.Flush(true); err != nil {
+	if _, err := host.Flush(ok); err != nil {
 		return err
 	}
 	if !r.presented && input > r.reported {
@@ -633,9 +645,11 @@ func (r *remoteUI) newWindow(o *WindowOptions, handle any) (AppWindow, error) {
 	r.mu.Unlock()
 
 	var err error
-	u.mainThread.Call(func() {
+	if callErr := u.mainThread.Call(func() {
 		r.surface, err = host.NewSurface(host.RemoteTarget{}, false)
-	})
+	}); callErr != nil {
+		return nil, callErr
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -918,7 +932,7 @@ func (r *remoteUI) runOnMainThread(f func()) {
 		f()
 		return
 	}
-	u.mainThread.Call(f)
+	_ = u.mainThread.Call(f)
 }
 
 func (r *remoteUI) appendMonitors(monitors []*Monitor) []*Monitor {

@@ -40,7 +40,7 @@ type RunOptions struct {
 	// ColorSpace is available only with some graphics libraries (macOS Metal and WebGL so far).
 	// Otherwise, ColorSpace is ignored.
 	//
-	// The default (zero) value is host.ColorSpaceDefault, which means that color space depends on the environment.
+	// The default (zero) value is host.ColorSpaceDefault, which resolves to host.ColorSpaceSRGB on all platforms.
 	ColorSpace host.ColorSpace
 
 	// SingleThread indicates whether the single thread mode is used explicitly or not.

@@ -151,10 +151,12 @@ type RunOptions struct {
 	InitUnfocused bool
 	// ScreenTransparent is read by the browser at initialization. Desktop windows use
 	// WindowOptions.Transparent instead.
-	ScreenTransparent        bool
-	SkipTaskbar              bool
-	SingleThread             bool
-	DisableHiDPI             bool
+	ScreenTransparent bool
+	SkipTaskbar       bool
+	SingleThread      bool
+	DisableHiDPI      bool
+	// ColorSpace is the color space of the screen. The zero value (host.ColorSpaceDefault)
+	// resolves to host.ColorSpaceSRGB on all platforms.
 	ColorSpace               host.ColorSpace
 	ApplePressAndHoldEnabled bool
 	X11ClassName             string

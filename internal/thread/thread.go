@@ -17,6 +17,7 @@ package thread
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -25,11 +26,14 @@ import (
 	"sync/atomic"
 )
 
+// ErrThreadStopped is returned by Call and CallAsync when the thread has already stopped.
+var ErrThreadStopped = errors.New("thread: thread is stopped")
+
 type Thread interface {
 	Loop(ctx context.Context) error
 	LoopAndStop(ctx context.Context) error
-	Call(f func())
-	CallAsync(f func())
+	Call(f func()) error
+	CallAsync(f func()) error
 
 	private()
 }
@@ -131,16 +135,22 @@ func (t *OSThread) loop(ctx context.Context) error {
 	for {
 		select {
 		case item := <-t.funcs:
-			func() {
-				if item.done != nil {
-					defer func() { item.done <- struct{}{} }()
-				}
-				item.f()
-			}()
+			t.runItem(item)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
+}
+
+func (t *OSThread) runItem(item queueItem) {
+	if item.done != nil {
+		defer sendDone(item.done)
+	}
+	item.f()
+}
+
+func sendDone(ch chan struct{}) {
+	ch <- struct{}{}
 }
 
 // stop stops serving Call and CallAsync.
@@ -154,27 +164,32 @@ func (t *OSThread) stop() {
 
 // Call calls f on the thread.
 //
-// Call does nothing after LoopAndStop returns.
+// Call returns ErrThreadStopped without executing f after LoopAndStop returns.
 //
 // Do not call Call from the same thread. Call would block forever.
 //
 // Call blocks if Loop is not called.
-func (t *OSThread) Call(f func()) {
+func (t *OSThread) Call(f func()) error {
 	done := doneChans.Get().(chan struct{})
 	select {
 	case t.funcs <- queueItem{f: f, done: done}:
 	case <-t.stopped:
 		doneChans.Put(done)
 		logDiscardedCall()
-		return
+		return ErrThreadStopped
 	}
+	// Safety invariant: once handed off to the worker, wait unconditionally for <-done
+	// (never race against <-t.stopped) so done is drained and idle before returning to the pool.
 	<-done
 	doneChans.Put(done)
+	return nil
 }
 
 // doneChans are the channels Call waits on, one a call, buffered so that the thread's signal
 // never waits for the caller: a channel made at each call is an allocation each, and the window
 // system's thread is called several times a frame.
+// A channel is returned to the pool only when guaranteed empty: either immediately on a
+// rejected handoff (before the worker ever sees it) or after <-done drains the worker's signal.
 var doneChans = sync.Pool{New: func() any { return make(chan struct{}, 1) }}
 
 func (t *OSThread) private() {
@@ -184,14 +199,16 @@ func (t *OSThread) private() {
 // CallAsync returns immediately if f can be queued.
 // CallAsync blocks if f cannot be queued.
 //
-// CallAsync does nothing after LoopAndStop returns.
+// CallAsync returns ErrThreadStopped without executing f after LoopAndStop returns.
 //
 // Do not call CallAsync from the same thread. CallAsync would block forever.
-func (t *OSThread) CallAsync(f func()) {
+func (t *OSThread) CallAsync(f func()) error {
 	select {
 	case t.funcs <- queueItem{f: f}:
+		return nil
 	case <-t.stopped:
 		logDiscardedCall()
+		return ErrThreadStopped
 	}
 }
 
@@ -227,24 +244,26 @@ func (t *NoopThread) stop() {
 
 // Call executes the func immediately.
 //
-// Call does nothing after LoopAndStop returns.
-func (t *NoopThread) Call(f func()) {
+// Call returns ErrThreadStopped without executing f after LoopAndStop returns.
+func (t *NoopThread) Call(f func()) error {
 	if t.stopped.Load() {
 		logDiscardedCall()
-		return
+		return ErrThreadStopped
 	}
 	f()
+	return nil
 }
 
 // CallAsync executes the func immediately.
 //
-// CallAsync does nothing after LoopAndStop returns.
-func (t *NoopThread) CallAsync(f func()) {
+// CallAsync returns ErrThreadStopped without executing f after LoopAndStop returns.
+func (t *NoopThread) CallAsync(f func()) error {
 	if t.stopped.Load() {
 		logDiscardedCall()
-		return
+		return ErrThreadStopped
 	}
 	f()
+	return nil
 }
 
 func (t *NoopThread) private() {

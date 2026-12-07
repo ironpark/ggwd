@@ -16,6 +16,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"syscall/js"
@@ -1076,12 +1077,16 @@ func (u *UserInterface) RunOnMainThread(f func()) {
 
 // runLoop runs the loop on the calling goroutine, the only one the browser has. start, if any,
 // runs after the initialization and before the first iteration.
-func (u *UserInterface) runLoop(options *RunOptions, start func() error) error {
+func (u *UserInterface) runLoop(options *RunOptions, start func() error) (err error) {
 	u.mainThread = thread.NewNoopThread()
 
 	u.setRunning(true)
 	defer u.setRunning(false)
-	defer host.Terminate()
+	defer func() {
+		if termErr := host.Terminate(); termErr != nil {
+			err = errors.Join(err, termErr)
+		}
+	}()
 	colorCtx, cancelColorWatch := context.WithCancel(context.Background())
 	defer cancelColorWatch()
 	go u.watchSystemColorMode(colorCtx)
