@@ -182,6 +182,7 @@ type FrameEvent struct {
 	Scale     float64
 	Kept      bool
 	SetDamage func(rects []image.Rectangle)
+	SetLoops  func(loops []host.NativeLoop) bool
 }
 
 // ResizeEvent reports that the client area size or the scale changed. Width and Height are in
@@ -472,7 +473,8 @@ type eventContext struct {
 	window AppWindow
 
 	surface   *host.Surface
-	setDamage func([]image.Rectangle) // surface.SetDamage, made when the surface is set
+	setDamage func([]image.Rectangle)      // surface.SetDamage, made when the surface is set
+	setLoops  func([]host.NativeLoop) bool // surface.SetLoops when supported, else nil
 
 	frameRequested atomic.Bool
 }
@@ -496,8 +498,12 @@ func (c *eventContext) setSurface(surface *host.Surface) {
 	c.surface = surface
 	// Made once, not in every frame's event.
 	c.setDamage = nil
+	c.setLoops = nil
 	if surface != nil {
 		c.setDamage = surface.SetDamage
+		if surface.SupportsLoops() {
+			c.setLoops = surface.SetLoops
+		}
 	}
 }
 
@@ -533,6 +539,7 @@ func (c *eventContext) renderFrame(screenWidth, screenHeight int, deviceScaleFac
 		Scale:     deviceScaleFactor,
 		Kept:      c.surface.Kept(),
 		SetDamage: c.setDamage,
+		SetLoops:  c.setLoops,
 	}); err != nil {
 		return false, err
 	}

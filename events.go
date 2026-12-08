@@ -19,6 +19,7 @@ import (
 	"io/fs"
 
 	"github.com/ironpark/ggfx"
+	"github.com/ironpark/ggfx/host"
 	"github.com/ironpark/ggwd/internal/ui"
 )
 
@@ -72,12 +73,15 @@ type ReopenEvent struct{}
 // can keep a frame, as Metal does, reports it.
 // SetDamage, called while the frame is drawn, gives the parts of it in physical pixels that differ
 // from the frame before, for the present to show those alone; not called, all of it shows.
+// SetLoops, non-nil only when the surface supports compositor-driven native loops (macOS Metal
+// swap chain), updates the native loop sublayers atomically with this frame's presentation.
 type FrameEvent struct {
 	Window    *Window
 	Screen    *ggfx.Image
 	Scale     float64
 	Kept      bool
 	SetDamage func(rects []image.Rectangle)
+	SetLoops  func(loops []host.NativeLoop) bool
 }
 
 // ResizeEvent reports that the client area size or the scale changed. A window gets one right
