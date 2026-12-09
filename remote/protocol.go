@@ -25,7 +25,7 @@ import (
 )
 
 // Version is the version of the protocol the package doc describes.
-const Version = 5
+const Version = 6
 
 // EnvSocket is the environment variable that names the viewer's socket. An app built with the
 // ggwd_remote tag runs remotely when it is set.
@@ -79,6 +79,10 @@ const (
 	typeAppEvent
 	typeSetTray
 	typeRemoveTray
+	typeUpdateWindow
+	typeCloseWindow
+	typeMonitors
+	typeSystemColorMode
 )
 
 func newMessage(t uint8) Message {
@@ -143,6 +147,14 @@ func newMessage(t uint8) Message {
 		return &SetTray{}
 	case typeRemoveTray:
 		return &RemoveTray{}
+	case typeUpdateWindow:
+		return &UpdateWindow{}
+	case typeCloseWindow:
+		return &CloseWindow{}
+	case typeMonitors:
+		return &Monitors{}
+	case typeSystemColorMode:
+		return &SystemColorMode{}
 	}
 	return nil
 }
@@ -160,10 +172,13 @@ type Hello struct {
 	PID     int
 }
 
-// OpenWindow describes the app's window, as ggwd.WindowOptions does. Sizes and positions are in
-// device-independent pixels; a negative limit is none. The app sends it again whenever one of its
-// options changes; a viewer applies what it can of it and keeps the window it has.
+// OpenWindow opens a new window on the viewer, as ggwd.WindowOptions does. Sizes and positions
+// are in device-independent pixels; a negative limit is none. Live option updates on an existing
+// window use UpdateWindow.
 type OpenWindow struct {
+	WindowID                                 uint32
+	Identity                                 string
+	MonitorID                                string
 	Title                                    string
 	Width, Height                            float64
 	PositionSet                              bool
@@ -182,19 +197,64 @@ type OpenWindow struct {
 	Transparent                              bool
 }
 
-// TextInput is the app's text input state, sent whenever it changes: whether the window takes
-// text through the platform's input methods, the caret's rectangle in device-independent pixels,
-// where a candidate window goes, and the text around the caret, which an input method may read.
+// UpdateWindow updates live options of an existing window identified by WindowID. Identity and
+// MonitorID in Options are ignored; updates for already-closed WindowIDs are ignored.
+type UpdateWindow struct {
+	WindowID uint32
+	Options  OpenWindow
+}
+
+// CloseWindow asks the viewer to close a non-final window while the app keeps running.
+type CloseWindow struct {
+	WindowID uint32
+}
+
+// Monitor describes one display connected to the viewer, in device-independent pixels.
+type Monitor struct {
+	ID                                  string
+	Name                                string
+	X, Y                                float64
+	Width, Height                       float64
+	WorkX, WorkY, WorkWidth, WorkHeight float64
+	Scale                               float64
+	RefreshRate                         int
+}
+
+// WindowMonitor records which monitor a bound window currently sits on.
+type WindowMonitor struct {
+	WindowID  uint32
+	MonitorID string
+}
+
+// Monitors gives the app the viewer's full list of connected displays (primary first) and,
+// optionally, the current monitor ID of each bound window so MonitorEvent handlers see consistent
+// Window.Monitor values atomically.
+type Monitors struct {
+	Monitors       []Monitor
+	WindowMonitors []WindowMonitor
+}
+
+// SystemColorMode tells the app the viewer host's current system color mode (ggwd.ColorMode).
+type SystemColorMode struct {
+	Mode uint8
+}
+
+// TextInput is the app's text input state for WindowID, sent whenever it changes: whether the
+// window takes text through the platform's input methods, the caret's rectangle in
+// device-independent pixels, where a candidate window goes, and the text around the caret, which
+// an input method may read.
 type TextInput struct {
+	WindowID            uint32
 	Enabled             bool
 	X, Y, Width, Height float64
 	Before, After       string
 }
 
-// WindowRequest asks the viewer to perform an action on its window. Request is one of the Request
+// WindowRequest asks the viewer to perform an action on WindowID. Request is one of the Request
 // constants.
 type WindowRequest struct {
-	Request uint8
+	WindowID uint32
+	Request  uint8
 }
 
 // The requests of a WindowRequest.
@@ -224,11 +284,12 @@ const (
 	RequestAttention
 )
 
-// Config is the viewer's window as it is now: its client area in device-independent pixels and
-// in pixels, which the app's screen is drawn at, its scale, its position on its monitor, whether
-// it has the focus and is visible, its window state (ggwd.WindowState), the system's color mode
+// Config is one viewer window as it is now: its client area in device-independent pixels and in
+// pixels, which the app's screen is drawn at, its scale, its position on its monitor, whether it
+// has the focus and is visible, its window state (ggwd.WindowState), the system's color mode
 // (ggwd.ColorMode), and its monitor.
 type Config struct {
+	WindowID                    uint32
 	Width, Height               float64
 	PixelWidth, PixelHeight     int
 	Scale                       float64
@@ -237,6 +298,7 @@ type Config struct {
 	Visible                     bool
 	State                       uint8
 	ColorMode                   uint8
+	MonitorID                   string
 	MonitorWidth, MonitorHeight float64
 	RefreshRate                 int
 }
@@ -271,14 +333,15 @@ const (
 // ggwd.MouseButton, Phase a ggwd.ScrollPhase or, for a drag, a ggwd.DragPhase. Seq grows by one
 // with each input; the app's batches say up to which one their frame answers.
 type Input struct {
-	Seq     uint64
-	Kind    InputKind
-	X, Y    float64
-	Line    float64
-	Button  int
-	Key     int
-	Pressed bool
-	Repeat  bool
+	WindowID uint32
+	Seq      uint64
+	Kind     InputKind
+	X, Y     float64
+	Line     float64
+	Button   int
+	Key      int
+	Pressed  bool
+	Repeat   bool
 	// Entered is MouseEnter's; Precise is Scroll's.
 	Entered bool
 	Precise bool
@@ -296,8 +359,10 @@ type Input struct {
 	Paths []string
 }
 
-// Close asks the app to close its window, as the window's close button does.
-type Close struct{}
+// Close asks the app to close WindowID, as the window's close button does.
+type Close struct {
+	WindowID uint32
+}
 
 // Ack says the viewer is done with batch Seq: replayed, and its shared memory free.
 type Ack struct {
@@ -312,13 +377,15 @@ type Pixels struct {
 	Pixels [][]byte
 }
 
-// SetTitle sets the window's title.
+// SetTitle sets WindowID's title.
 type SetTitle struct {
-	Title string
+	WindowID uint32
+	Title    string
 }
 
-// SetCursor sets the cursor over the window: Shape is a ggwd.CursorShape, Mode a ggwd.CursorMode.
+// SetCursor sets the cursor over WindowID: Shape is a ggwd.CursorShape, Mode a ggwd.CursorMode.
 type SetCursor struct {
+	WindowID    uint32
 	Shape, Mode uint8
 }
 
@@ -361,8 +428,10 @@ type Idle struct {
 	InputSeq uint64
 }
 
-// Closed says the app closed its window.
-type Closed struct{}
+// Closed says the app closed its final window and is terminating.
+type Closed struct {
+	WindowID uint32
+}
 
 // ClipboardRequest asks the viewer for the text on the system's clipboard, which it answers with
 // a ClipboardText of the same Seq.
@@ -383,22 +452,25 @@ type SetClipboard struct {
 	Text string
 }
 
-// SetSize asks the viewer to resize its window's client area to Width by Height
-// device-independent pixels.
+// SetSize asks the viewer to resize WindowID's client area to Width by Height device-independent
+// pixels.
 type SetSize struct {
+	WindowID      uint32
 	Width, Height float64
 }
 
-// SetPosition asks the viewer to move its window to X, Y on its monitor in
-// device-independent pixels.
+// SetPosition asks the viewer to move WindowID to X, Y on MonitorID (or its current monitor when
+// MonitorID is empty) in device-independent pixels.
 type SetPosition struct {
-	X, Y float64
+	WindowID  uint32
+	MonitorID string
+	X, Y      float64
 }
 
-// SetIcon sets the viewer's window icon from PNG-encoded images. An empty Icons slice clears the
-// window icon.
+// SetIcon sets WindowID's icon from PNG-encoded images. An empty Icons slice clears the icon.
 type SetIcon struct {
-	Icons [][]byte
+	WindowID uint32
+	Icons    [][]byte
 }
 
 // SetColorMode sets the viewer's preferred color mode (ggwd.ColorMode); 0 (ColorModeUnknown)
@@ -501,17 +573,29 @@ func (*MenuSelected) typ() uint8     { return typeMenuSelected }
 func (*AppEvent) typ() uint8         { return typeAppEvent }
 func (*SetTray) typ() uint8          { return typeSetTray }
 func (*RemoveTray) typ() uint8       { return typeRemoveTray }
+func (*UpdateWindow) typ() uint8     { return typeUpdateWindow }
+func (*CloseWindow) typ() uint8      { return typeCloseWindow }
+func (*Monitors) typ() uint8         { return typeMonitors }
+func (*SystemColorMode) typ() uint8  { return typeSystemColorMode }
 
 // maxMenuDepth bounds nested submenu recursion when decoding SetMenu.
 const maxMenuDepth = 32
 
-func (m *SetSize) encode(w *writer) { w.f64(m.Width); w.f64(m.Height) }
-func (m *SetSize) decode(r *reader) { m.Width, m.Height = r.f64(), r.f64() }
+func (m *SetSize) encode(w *writer) { w.u32(m.WindowID); w.f64(m.Width); w.f64(m.Height) }
+func (m *SetSize) decode(r *reader) { m.WindowID, m.Width, m.Height = r.u32(), r.f64(), r.f64() }
 
-func (m *SetPosition) encode(w *writer) { w.f64(m.X); w.f64(m.Y) }
-func (m *SetPosition) decode(r *reader) { m.X, m.Y = r.f64(), r.f64() }
+func (m *SetPosition) encode(w *writer) {
+	w.u32(m.WindowID)
+	w.str(m.MonitorID)
+	w.f64(m.X)
+	w.f64(m.Y)
+}
+func (m *SetPosition) decode(r *reader) {
+	m.WindowID, m.MonitorID, m.X, m.Y = r.u32(), r.str(), r.f64(), r.f64()
+}
 
 func (m *SetIcon) encode(w *writer) {
+	w.u32(m.WindowID)
 	w.u32(uint32(len(m.Icons)))
 	for _, b := range m.Icons {
 		w.bytes(b)
@@ -519,6 +603,7 @@ func (m *SetIcon) encode(w *writer) {
 }
 
 func (m *SetIcon) decode(r *reader) {
+	m.WindowID = r.u32()
 	if n := r.count(4); n > 0 {
 		m.Icons = make([][]byte, n)
 		for i := range m.Icons {
@@ -642,10 +727,11 @@ func (m *ClipboardText) decode(r *reader) { m.Seq, m.Text, m.OK = r.u64(), r.str
 func (m *SetClipboard) encode(w *writer) { w.str(m.Text) }
 func (m *SetClipboard) decode(r *reader) { m.Text = r.str() }
 
-func (m *WindowRequest) encode(w *writer) { w.u8(m.Request) }
-func (m *WindowRequest) decode(r *reader) { m.Request = r.u8() }
+func (m *WindowRequest) encode(w *writer) { w.u32(m.WindowID); w.u8(m.Request) }
+func (m *WindowRequest) decode(r *reader) { m.WindowID, m.Request = r.u32(), r.u8() }
 
 func (m *TextInput) encode(w *writer) {
+	w.u32(m.WindowID)
 	w.bool(m.Enabled)
 	w.f64(m.X)
 	w.f64(m.Y)
@@ -656,6 +742,7 @@ func (m *TextInput) encode(w *writer) {
 }
 
 func (m *TextInput) decode(r *reader) {
+	m.WindowID = r.u32()
 	m.Enabled = r.bool()
 	m.X, m.Y, m.Width, m.Height = r.f64(), r.f64(), r.f64(), r.f64()
 	m.Before, m.After = r.str(), r.str()
@@ -668,6 +755,9 @@ func (m *Hello) encode(w *writer) { w.u16(m.Version); w.u32(uint32(m.PID)) }
 func (m *Hello) decode(r *reader) { m.Version = r.u16(); m.PID = int(r.u32()) }
 
 func (m *OpenWindow) encode(w *writer) {
+	w.u32(m.WindowID)
+	w.str(m.Identity)
+	w.str(m.MonitorID)
 	w.str(m.Title)
 	w.f64(m.Width)
 	w.f64(m.Height)
@@ -693,6 +783,9 @@ func (m *OpenWindow) encode(w *writer) {
 }
 
 func (m *OpenWindow) decode(r *reader) {
+	m.WindowID = r.u32()
+	m.Identity = r.str()
+	m.MonitorID = r.str()
 	m.Title = r.str()
 	m.Width, m.Height = r.f64(), r.f64()
 	m.PositionSet = r.bool()
@@ -707,11 +800,82 @@ func (m *OpenWindow) decode(r *reader) {
 	m.Transparent = r.bool()
 }
 
+func (m *UpdateWindow) encode(w *writer) {
+	w.u32(m.WindowID)
+	m.Options.encode(w)
+}
+
+func (m *UpdateWindow) decode(r *reader) {
+	m.WindowID = r.u32()
+	m.Options.decode(r)
+}
+
+func (m *CloseWindow) encode(w *writer) { w.u32(m.WindowID) }
+func (m *CloseWindow) decode(r *reader) { m.WindowID = r.u32() }
+
+// minMonitorBytes is the encoded minimum size of one Monitor:
+// ID(4) + Name(4) + 9*f64(72) + RefreshRate(4) = 84 bytes.
+const minMonitorBytes = 84
+
+func (m *Monitors) encode(w *writer) {
+	w.u32(uint32(len(m.Monitors)))
+	for i := range m.Monitors {
+		mon := &m.Monitors[i]
+		w.str(mon.ID)
+		w.str(mon.Name)
+		w.f64(mon.X)
+		w.f64(mon.Y)
+		w.f64(mon.Width)
+		w.f64(mon.Height)
+		w.f64(mon.WorkX)
+		w.f64(mon.WorkY)
+		w.f64(mon.WorkWidth)
+		w.f64(mon.WorkHeight)
+		w.f64(mon.Scale)
+		w.i32(mon.RefreshRate)
+	}
+	w.u32(uint32(len(m.WindowMonitors)))
+	for i := range m.WindowMonitors {
+		wm := &m.WindowMonitors[i]
+		w.u32(wm.WindowID)
+		w.str(wm.MonitorID)
+	}
+}
+
+func (m *Monitors) decode(r *reader) {
+	if n := r.count(minMonitorBytes); n > 0 {
+		m.Monitors = make([]Monitor, n)
+		for i := range m.Monitors {
+			mon := &m.Monitors[i]
+			mon.ID = r.str()
+			mon.Name = r.str()
+			mon.X, mon.Y = r.f64(), r.f64()
+			mon.Width, mon.Height = r.f64(), r.f64()
+			mon.WorkX, mon.WorkY, mon.WorkWidth, mon.WorkHeight = r.f64(), r.f64(), r.f64(), r.f64()
+			mon.Scale = r.f64()
+			mon.RefreshRate = r.i32()
+		}
+	}
+	if n := r.count(8); n > 0 {
+		m.WindowMonitors = make([]WindowMonitor, n)
+		for i := range m.WindowMonitors {
+			m.WindowMonitors[i] = WindowMonitor{
+				WindowID:  r.u32(),
+				MonitorID: r.str(),
+			}
+		}
+	}
+}
+
+func (m *SystemColorMode) encode(w *writer) { w.u8(m.Mode) }
+func (m *SystemColorMode) decode(r *reader) { m.Mode = r.u8() }
+
 func (m *Config) encode(w *writer) {
+	w.u32(m.WindowID)
 	w.f64(m.Width)
 	w.f64(m.Height)
-	w.u32(uint32(m.PixelWidth))
-	w.u32(uint32(m.PixelHeight))
+	w.i32(m.PixelWidth)
+	w.i32(m.PixelHeight)
 	w.f64(m.Scale)
 	w.f64(m.X)
 	w.f64(m.Y)
@@ -719,24 +883,28 @@ func (m *Config) encode(w *writer) {
 	w.bool(m.Visible)
 	w.u8(m.State)
 	w.u8(m.ColorMode)
+	w.str(m.MonitorID)
 	w.f64(m.MonitorWidth)
 	w.f64(m.MonitorHeight)
-	w.u32(uint32(m.RefreshRate))
+	w.i32(m.RefreshRate)
 }
 
 func (m *Config) decode(r *reader) {
+	m.WindowID = r.u32()
 	m.Width, m.Height = r.f64(), r.f64()
-	m.PixelWidth, m.PixelHeight = int(r.u32()), int(r.u32())
+	m.PixelWidth, m.PixelHeight = r.i32(), r.i32()
 	m.Scale = r.f64()
 	m.X, m.Y = r.f64(), r.f64()
 	m.Focused, m.Visible = r.bool(), r.bool()
 	m.State = r.u8()
 	m.ColorMode = r.u8()
+	m.MonitorID = r.str()
 	m.MonitorWidth, m.MonitorHeight = r.f64(), r.f64()
-	m.RefreshRate = int(r.u32())
+	m.RefreshRate = r.i32()
 }
 
 func (m *Input) encode(w *writer) {
+	w.u32(m.WindowID)
 	w.u64(m.Seq)
 	w.u8(uint8(m.Kind))
 	w.f64(m.X)
@@ -763,6 +931,7 @@ func (m *Input) encode(w *writer) {
 }
 
 func (m *Input) decode(r *reader) {
+	m.WindowID = r.u32()
 	m.Seq = r.u64()
 	m.Kind = InputKind(r.u8())
 	m.X, m.Y, m.Line = r.f64(), r.f64(), r.f64()
@@ -781,8 +950,8 @@ func (m *Input) decode(r *reader) {
 	}
 }
 
-func (*Close) encode(*writer) {}
-func (*Close) decode(*reader) {}
+func (m *Close) encode(w *writer) { w.u32(m.WindowID) }
+func (m *Close) decode(r *reader) { m.WindowID = r.u32() }
 
 func (m *Ack) encode(w *writer) { w.u64(m.Seq) }
 func (m *Ack) decode(r *reader) { m.Seq = r.u64() }
@@ -806,11 +975,11 @@ func (m *Pixels) decode(r *reader) {
 	}
 }
 
-func (m *SetTitle) encode(w *writer) { w.str(m.Title) }
-func (m *SetTitle) decode(r *reader) { m.Title = r.str() }
+func (m *SetTitle) encode(w *writer) { w.u32(m.WindowID); w.str(m.Title) }
+func (m *SetTitle) decode(r *reader) { m.WindowID, m.Title = r.u32(), r.str() }
 
-func (m *SetCursor) encode(w *writer) { w.u8(m.Shape); w.u8(m.Mode) }
-func (m *SetCursor) decode(r *reader) { m.Shape, m.Mode = r.u8(), r.u8() }
+func (m *SetCursor) encode(w *writer) { w.u32(m.WindowID); w.u8(m.Shape); w.u8(m.Mode) }
+func (m *SetCursor) decode(r *reader) { m.WindowID, m.Shape, m.Mode = r.u32(), r.u8(), r.u8() }
 
 func (m *SharedMemory) encode(w *writer) { w.u64(uint64(m.Size)); w.str(m.Name) }
 func (m *SharedMemory) decode(r *reader) { m.Size = int64(r.u64()); m.Name = r.str() }
@@ -847,8 +1016,8 @@ func (m *Batch) decode(r *reader) {
 func (m *Idle) encode(w *writer) { w.u64(m.InputSeq) }
 func (m *Idle) decode(r *reader) { m.InputSeq = r.u64() }
 
-func (*Closed) encode(*writer) {}
-func (*Closed) decode(*reader) {}
+func (m *Closed) encode(w *writer) { w.u32(m.WindowID) }
+func (m *Closed) decode(r *reader) { m.WindowID = r.u32() }
 
 // Encode returns m's frame.
 func Encode(m Message) []byte {

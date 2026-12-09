@@ -32,16 +32,19 @@
 //	viewer                          app
 //	Welcome (version, driver info) →
 //	                               ← Hello (version, pid)
-//	                               ← OpenWindow (title, size, ...)
-//	Config (size, scale, ...)      →
+//	Monitors, SystemColorMode      →
+//	                               ← OpenWindow (window id, identity, monitor id, ...)
+//	Config (window id, size, ...)  →
 //	                               ← SharedMemory (size, the file or its name)
 //	                               ← Batch (seq, where in the shared memory)
 //	Ack (seq)                      →
 //	Input, Config, Close,          →
+//	  Monitors, SystemColorMode,
 //	  MenuSelected, AppEvent
-//	                               ← Batch, Idle, OpenWindow, SetTitle, SetSize, SetPosition,
-//	                                 SetIcon, SetColorMode, SetDockIcon, SetCursor, TextInput,
-//	                                 WindowRequest, SetMenu, UpdateMenuItem, SetTray, RemoveTray,
+//	                               ← Batch, Idle, OpenWindow, UpdateWindow, CloseWindow,
+//	                                 SetTitle, SetSize, SetPosition, SetIcon, SetColorMode,
+//	                                 SetDockIcon, SetCursor, TextInput, WindowRequest,
+//	                                 SetMenu, UpdateMenuItem, SetTray, RemoveTray,
 //	                                 SetClipboard, ClipboardRequest, Closed
 //	ClipboardText (seq)            →
 //
@@ -55,14 +58,17 @@
 //
 // # The window and menus
 //
-// The app's OpenWindow carries its window's options: title, size, optional initial position, size
+// The app's OpenWindow carries a window's initial options: its WindowID, optional Identity (for
+// viewer hot-restart matching), optional MonitorID, title, size, optional initial position, size
 // limits, whether it is resizable, decorated, floating, hidden, maximized, unfocused or mouse
 // passthrough, whether its title bar is hidden, optional traffic light position and whether it is
-// transparent. The app sends it again whenever SetSizeLimits, SetResizable, SetDecorated,
+// transparent. The app sends UpdateWindow whenever SetSizeLimits, SetResizable, SetDecorated,
 // SetFloating, SetMousePassthrough, SetTitlebarHidden or SetTrafficLights changes one of them.
-// SetTitle, SetSize, SetPosition, SetIcon, SetColorMode, SetDockIcon and WindowRequest forward
-// runtime window and app state changes; Config brings back the viewer window's size, scale,
-// position, focus, visibility, window state, system color mode and monitor. SetMenu and
+// SetTitle, SetSize, SetPosition (with optional MonitorID), SetIcon, SetCursor, TextInput and
+// WindowRequest forward per-window changes keyed by WindowID; SetColorMode and SetDockIcon forward
+// app-wide settings; Config brings back each window's size, scale, position, focus, visibility,
+// window state and monitor ID. Monitors and SystemColorMode synchronize the viewer's connected
+// displays (plus atomic per-window monitor assignments) and host color mode. SetMenu and
 // UpdateMenuItem synchronize the app's native menu bar on the viewer, SetTray and RemoveTray
 // manage its system tray icons, and MenuSelected reports activated menu item or tray click IDs
 // back to the app. AppEvent forwards process-level Quit and Reopen events.
@@ -77,8 +83,9 @@
 // viewer answers with a ClipboardText, and a SetClipboard puts text on it. On systems where the
 // app reaches the clipboard without a window of its own (macOS, Windows), it may use it directly.
 //
-// The viewer's Close asks the app to close its window; the app may refuse, as on a window of its
-// own, and says Closed when it does close.
+// The viewer's Close asks the app to close the window named by WindowID; the app may refuse, as on
+// a window of its own. Closing a non-final window sends CloseWindow (after flushing surface
+// disposal); closing the final window or terminating the app sends a single Closed.
 //
 // # Wire format
 //

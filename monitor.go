@@ -38,8 +38,7 @@ func (m *Monitor) Name() string {
 //   - X11: the RandR output, such as "DP-1"; the same across restarts while the monitor stays on
 //     that connector.
 //
-// It is empty in a browser, and for the monitor of a remote viewer, each of which is the only
-// monitor there is.
+// It is empty in a browser, which has only one display.
 func (m *Monitor) ID() string {
 	return (*ui.Monitor)(m).ID()
 }
@@ -56,7 +55,7 @@ func (m *Monitor) ID() string {
 //     the monitors as the desktop does, but the distances between them are not to scale.
 //   - X11: the root window's pixels divided by the scale, which every monitor shares.
 //
-// It is 0, 0 in a browser and for the monitor of a remote viewer.
+// It is 0, 0 in a browser.
 func (m *Monitor) Position() (x, y float64) {
 	return (*ui.Monitor)(m).Position()
 }

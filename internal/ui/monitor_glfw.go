@@ -44,26 +44,31 @@ type Monitor struct {
 	virtual virtualMonitorSource
 }
 
-// virtualMonitorSource provides the values of a monitor that has no backing glfw.Monitor.
+// virtualMonitorSource provides the values of a monitor that has no backing glfw.Monitor (such as
+// a monitor reported by a remote viewer).
 type virtualMonitorSource interface {
-	deviceScaleFactor() float64
+	id() string
+	name() string
+	position() (x, y float64)
 	outsideSize() (width, height float64)
+	workArea() (x, y, width, height float64)
+	deviceScaleFactor() float64
+	refreshRate() int
 }
 
 // Name returns the monitor's name.
 func (m *Monitor) Name() string {
 	if m.virtual != nil {
-		return ""
+		return m.virtual.name()
 	}
 	return m.name
 }
 
 // ID returns a name that tells the monitor from every other connected, even one of the same
-// model, and that it keeps across restarts where the platform allows; see glfw.Monitor.GetID. It
-// is empty for a virtual monitor, which is the only one.
+// model, and that it keeps across restarts where the platform allows; see glfw.Monitor.GetID.
 func (m *Monitor) ID() string {
 	if m.virtual != nil {
-		return ""
+		return m.virtual.id()
 	}
 	return m.id
 }
@@ -72,7 +77,7 @@ func (m *Monitor) ID() string {
 // see monitorOrigin.
 func (m *Monitor) Position() (x, y float64) {
 	if m.virtual != nil {
-		return 0, 0
+		return m.virtual.position()
 	}
 	return monitorOrigin(m.boundsInGLFWPixels.Min, m.DeviceScaleFactor())
 }
@@ -100,6 +105,9 @@ func (m *Monitor) DeviceScaleFactor() float64 {
 
 // RefreshRate returns the monitor's refresh rate in Hz. It returns 0 when the rate is unknown.
 func (m *Monitor) RefreshRate() int {
+	if m.virtual != nil {
+		return m.virtual.refreshRate()
+	}
 	if m.videoMode == nil {
 		return 0
 	}
@@ -118,8 +126,7 @@ func (m *Monitor) Size() (float64, float64) {
 // windows, in device-independent pixels relative to the monitor's top-left corner.
 func (m *Monitor) WorkArea() (x, y, width, height float64) {
 	if m.virtual != nil {
-		w, h := m.virtual.outsideSize()
-		return 0, 0, w, h
+		return m.virtual.workArea()
 	}
 	s := m.DeviceScaleFactor()
 	a := m.workAreaInGLFWPixels.Sub(m.boundsInGLFWPixels.Min)

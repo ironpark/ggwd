@@ -86,6 +86,11 @@ func (u *UserInterface) AppendMonitors(monitors []*Monitor) []*Monitor {
 	if u.remote != nil {
 		return u.remote.appendMonitors(monitors)
 	}
+	if remoteEnvActive != nil && remoteEnvActive() {
+		// In remote mode before RunApp has connected to the viewer, never fall back to local GLFW
+		// (which would connect to the local window server and create a duplicate Dock icon).
+		return monitors
+	}
 	// Ensure GLFW is initialized so that the monitor list is available.
 	if err := u.ensureGLFWInit(); err != nil {
 		return monitors

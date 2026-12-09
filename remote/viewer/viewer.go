@@ -55,7 +55,7 @@ func Mods(m ggwd.Mods) remote.Mods {
 }
 
 // Input returns the Input that forwards ev, an event of the viewer's window, and true; or false
-// for an event that is not input. The caller numbers it: Seq is left 0.
+// for an event that is not input. The caller numbers and routes it: Seq and WindowID are left 0.
 func Input(ev ggwd.Event) (remote.Input, bool) {
 	switch ev := ev.(type) {
 	case ggwd.MouseMoveEvent:
@@ -115,6 +115,47 @@ func Paths(files fs.FS) []string {
 	return paths
 }
 
+// Monitors returns the viewer host's connected displays (primary first) as protocol records.
+func Monitors() []remote.Monitor {
+	mons := ggwd.AppendMonitors(nil)
+	if len(mons) == 0 {
+		return nil
+	}
+	out := make([]remote.Monitor, len(mons))
+	for i, m := range mons {
+		x, y := m.Position()
+		w, h := m.Size()
+		wx, wy, ww, wh := m.WorkArea()
+		out[i] = remote.Monitor{
+			ID:          m.ID(),
+			Name:        m.Name(),
+			X:           x,
+			Y:           y,
+			Width:       w,
+			Height:      h,
+			WorkX:       wx,
+			WorkY:       wy,
+			WorkWidth:   ww,
+			WorkHeight:  wh,
+			Scale:       m.DeviceScaleFactor(),
+			RefreshRate: m.RefreshRate(),
+		}
+	}
+	return out
+}
+
+func monitorByID(id string) *ggwd.Monitor {
+	if id == "" {
+		return nil
+	}
+	for _, m := range ggwd.AppendMonitors(nil) {
+		if m.ID() == id {
+			return m
+		}
+	}
+	return nil
+}
+
 // WindowOptions returns the options of a window that shows the app's window o. A negative size
 // limit in o is none, as 0 is in ggwd.
 func WindowOptions(o *remote.OpenWindow) *ggwd.WindowOptions {
@@ -123,6 +164,7 @@ func WindowOptions(o *remote.OpenWindow) *ggwd.WindowOptions {
 		Title:          o.Title,
 		Width:          o.Width,
 		Height:         o.Height,
+		Monitor:        monitorByID(o.MonitorID),
 		Resizable:      o.Resizable,
 		Undecorated:    !o.Decorated,
 		Floating:       o.Floating,
@@ -135,6 +177,7 @@ func WindowOptions(o *remote.OpenWindow) *ggwd.WindowOptions {
 		MinHeight:      limit(o.MinHeight),
 		MaxWidth:       limit(o.MaxWidth),
 		MaxHeight:      limit(o.MaxHeight),
+		Identity:       o.Identity,
 	}
 	if o.PositionSet {
 		wo.Position = &ggwd.Point{X: o.X, Y: o.Y}
@@ -146,7 +189,7 @@ func WindowOptions(o *remote.OpenWindow) *ggwd.WindowOptions {
 }
 
 // Config returns the Config of w, whose client area is width by height device-independent pixels
-// at scale, as a ResizeEvent reports it.
+// at scale, as a ResizeEvent reports it. The caller sets WindowID.
 func Config(w *ggwd.Window, width, height, scale float64, focused bool) remote.Config {
 	c := remote.Config{
 		Width:       width,
@@ -172,6 +215,7 @@ func Config(w *ggwd.Window, width, height, scale float64, focused bool) remote.C
 			c.State = uint8(ggwd.WindowStateNormal)
 		}
 		if m := w.Monitor(); m != nil {
+			c.MonitorID = m.ID()
 			c.MonitorWidth, c.MonitorHeight = m.Size()
 			c.RefreshRate = m.RefreshRate()
 		}
@@ -201,8 +245,14 @@ func SetSize(w *ggwd.Window, s *remote.SetSize) {
 	w.SetSize(s.Width, s.Height)
 }
 
-// SetPosition applies an explicit window position request to w.
+// SetPosition applies an explicit window position request to w, honoring MonitorID when set.
 func SetPosition(w *ggwd.Window, p *remote.SetPosition) {
+	if p.MonitorID != "" {
+		if m := monitorByID(p.MonitorID); m != nil {
+			w.SetPositionOn(m, p.X, p.Y)
+			return
+		}
+	}
 	w.SetPosition(p.X, p.Y)
 }
 
@@ -276,16 +326,29 @@ func Do(w *ggwd.Window, r *remote.WindowRequest) {
 	}
 }
 
-// Reset restores transient per-app window and process settings on w to clean defaults when an app
-// detaches: default visible cursor, disabled text input, disabled mouse passthrough, cleared
-// window icon, system preferred color mode, and visible Dock icon.
-func Reset(w *ggwd.Window) {
-	if w != nil {
-		SetCursor(w, &remote.SetCursor{Shape: uint8(ggwd.CursorShapeDefault), Mode: uint8(ggwd.CursorModeVisible)})
-		SetTextInput(w, &remote.TextInput{})
-		w.SetMousePassthrough(false)
-		w.SetIcon(nil)
+// ResetWindow restores transient per-window settings on w to clean defaults when an app detaches
+// or parks w for reuse: default visible cursor, disabled text input, disabled mouse passthrough,
+// and cleared window icon.
+func ResetWindow(w *ggwd.Window) {
+	if w == nil {
+		return
 	}
+	SetCursor(w, &remote.SetCursor{Shape: uint8(ggwd.CursorShapeDefault), Mode: uint8(ggwd.CursorModeVisible)})
+	SetTextInput(w, &remote.TextInput{})
+	w.SetMousePassthrough(false)
+	w.SetIcon(nil)
+}
+
+// ResetProcess restores transient process-level settings to clean defaults when an app detaches:
+// system preferred color mode and visible Dock icon.
+func ResetProcess() {
 	ggwd.SetPreferredColorMode(ggwd.ColorModeUnknown)
 	ggwd.SetDockIcon(true)
+}
+
+// Reset restores transient per-app window and process settings on w to clean defaults when an app
+// detaches. Multi-window viewers should call ResetWindow on each window and ResetProcess once.
+func Reset(w *ggwd.Window) {
+	ResetWindow(w)
+	ResetProcess()
 }

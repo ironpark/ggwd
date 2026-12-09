@@ -71,6 +71,10 @@ type remoteBackend interface {
 // environment asks for the app to run remotely.
 var newRemoteBackend func(u *UserInterface) remoteBackend
 
+// remoteEnvActive reports whether the remote backend is linked and the environment asks for remote
+// mode, even before RunApp has called startRemote. Used to prevent pre-Run local GLFW initialization.
+var remoteEnvActive func() bool
+
 // Remote reports whether the app runs remotely.
 func (u *UserInterface) Remote() bool {
 	return u.remote != nil

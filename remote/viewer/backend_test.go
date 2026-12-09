@@ -51,8 +51,19 @@ func init() {
 }
 
 func TestMain(m *testing.M) {
-	if os.Getenv(appEnv) != "" {
-		if err := runApp(); err != nil {
+	if mode := os.Getenv(appEnv); mode != "" {
+		var err error
+		switch mode {
+		case "multi":
+			err = runMultiApp()
+		case "multi-edge":
+			err = runMultiEdgeApp()
+		case "prerun-monitors":
+			err = runPreRunMonitorsApp()
+		default:
+			err = runApp()
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -341,15 +352,22 @@ func (v *fakeViewer) batch() *remote.Batch {
 	return b
 }
 
-func (v *fakeViewer) open() {
+func (v *fakeViewer) handshake(mons []remote.Monitor, colorMode uint8) {
 	v.t.Helper()
 	if h := expect[*remote.Hello](v); h.Version != remote.Version || h.PID != v.app.Process.Pid {
 		v.t.Errorf("Hello: %+v", h)
 	}
-	if o := expect[*remote.OpenWindow](v); o.Title != "remote" || o.Width != 120 || o.Height != 80 || !o.Resizable {
+	v.send(&remote.Monitors{Monitors: mons})
+	v.send(&remote.SystemColorMode{Mode: colorMode})
+}
+
+func (v *fakeViewer) open() {
+	v.t.Helper()
+	v.handshake([]remote.Monitor{{ID: "mon-1", Name: "Primary", Width: 1000, Height: 800, WorkWidth: 1000, WorkHeight: 800, Scale: 2, RefreshRate: 60}}, 0)
+	if o := expect[*remote.OpenWindow](v); o.WindowID != 1 || o.Title != "remote" || o.Width != 120 || o.Height != 80 || !o.Resizable {
 		v.t.Errorf("OpenWindow: %+v", o)
 	}
-	v.send(&remote.Config{Width: 120, Height: 80, PixelWidth: 240, PixelHeight: 160, Scale: 2, Focused: true, MonitorWidth: 1000, MonitorHeight: 800, RefreshRate: 60})
+	v.send(&remote.Config{WindowID: 1, Width: 120, Height: 80, PixelWidth: 240, PixelHeight: 160, Scale: 2, Focused: true, Visible: true, MonitorID: "mon-1", MonitorWidth: 1000, MonitorHeight: 800, RefreshRate: 60})
 }
 
 // TestApp runs an app through its life: the handshake, its frames, input that reaches it, the
@@ -369,6 +387,7 @@ func TestApp(t *testing.T) {
 		if !ok {
 			t.Fatal("a key event is not input")
 		}
+		in.WindowID = 1
 		in.Seq = seq
 		v.send(&in)
 	}
@@ -398,7 +417,7 @@ func TestApp(t *testing.T) {
 	v.send(&remote.Ack{Seq: b3.Seq})
 
 	// A resize makes a frame at the new size.
-	v.send(&remote.Config{Width: 130, Height: 90, PixelWidth: 260, PixelHeight: 180, Scale: 2, Focused: true, MonitorWidth: 1000, MonitorHeight: 800, RefreshRate: 60})
+	v.send(&remote.Config{WindowID: 1, Width: 130, Height: 90, PixelWidth: 260, PixelHeight: 180, Scale: 2, Focused: true, Visible: true, MonitorID: "mon-1", MonitorWidth: 1000, MonitorHeight: 800, RefreshRate: 60})
 	b4 := expect[*remote.Batch](v)
 	if w, h, _ := ggfxremote.ScreenSize(v.shm[b4.Offset : b4.Offset+b4.Length]); w != 260 || h != 180 {
 		t.Errorf("after the resize, a screen of %dx%d", w, h)
@@ -406,14 +425,17 @@ func TestApp(t *testing.T) {
 	v.send(&remote.Ack{Seq: b4.Seq})
 
 	// The first close is refused; the second closes the window and ends the app.
-	v.send(&remote.Close{})
+	v.send(&remote.Close{WindowID: 1})
 	if m := v.next(300 * time.Millisecond); m != nil {
 		if _, ok := m.(*remote.Closed); ok {
 			t.Fatal("the app closed though it refused to")
 		}
 	}
-	v.send(&remote.Close{})
-	expect[*remote.Closed](v)
+	v.send(&remote.Close{WindowID: 1})
+	v.await("Closed", func(m remote.Message) bool {
+		_, ok := m.(*remote.Closed)
+		return ok
+	})
 	if err := v.app.Wait(); err != nil {
 		t.Errorf("the app ended with %v\n%s", err, v.out)
 	}
@@ -456,6 +478,7 @@ func TestTextInputAndDrops(t *testing.T) {
 	var seq uint64
 	send := func(in remote.Input) {
 		seq++
+		in.WindowID = 1
 		in.Seq = seq
 		v.send(&in)
 	}
@@ -468,19 +491,20 @@ func TestTextInputAndDrops(t *testing.T) {
 	}
 
 	input(ggwd.KeyEvent{Key: ggwd.KeyT, Pressed: true})
-	want := remote.TextInput{Enabled: true, X: 10, Y: 20.5, Width: 1, Height: 18, Before: "ab", After: "cd"}
+	want := remote.TextInput{WindowID: 1, Enabled: true, X: 10, Y: 20.5, Width: 1, Height: 18, Before: "ab", After: "cd"}
 	v.await("the text input state", func(m remote.Message) bool {
 		ti, ok := m.(*remote.TextInput)
 		return ok && *ti == want
 	})
 
 	input(ggwd.KeyEvent{Key: ggwd.KeyL, Pressed: true})
-	o := v.await("the window's new options", func(m remote.Message) bool {
-		o, ok := m.(*remote.OpenWindow)
-		return ok && !o.Resizable
-	}).(*remote.OpenWindow)
+	u := v.await("the window's new options", func(m remote.Message) bool {
+		u, ok := m.(*remote.UpdateWindow)
+		return ok && u.WindowID == 1 && !u.Options.Resizable
+	}).(*remote.UpdateWindow)
+	o := &u.Options
 	if o.MinWidth != 100 || o.MinHeight != 50 || o.MaxWidth >= 0 || o.MaxHeight >= 0 || o.Title != "remote" || o.Width != 120 {
-		t.Errorf("OpenWindow after the changes: %+v", o)
+		t.Errorf("UpdateWindow after the changes: %+v", o)
 	}
 
 	v.await("the drag's request", func(m remote.Message) bool {
@@ -513,6 +537,7 @@ func TestClipboard(t *testing.T) {
 	v.open()
 	v.batch()
 	in, _ := viewer.Input(ggwd.KeyEvent{Key: ggwd.KeyV, Pressed: true})
+	in.WindowID = 1
 	in.Seq = 1
 	v.send(&in)
 	r := v.await("a clipboard request", func(m remote.Message) bool {
@@ -581,11 +606,9 @@ func TestNoViewer(t *testing.T) {
 func TestPreWindowSettingsAndHandshakeOrder(t *testing.T) {
 	v := welcomeMode(t, remote.Version, "preset")
 
-	if h := expect[*remote.Hello](v); h.Version != remote.Version || h.PID != v.app.Process.Pid {
-		t.Fatalf("Hello: %+v", h)
-	}
+	v.handshake(nil, 0)
 	o := expect[*remote.OpenWindow](v)
-	if !o.PositionSet || o.X != 15 || o.Y != 25 || !o.Hidden || !o.Maximized || !o.Unfocused ||
+	if o.WindowID != 1 || !o.PositionSet || o.X != 15 || o.Y != 25 || !o.Hidden || !o.Maximized || !o.Unfocused ||
 		!o.TitlebarHidden || !o.TrafficLightsSet || o.TrafficLightsX != 14 || o.TrafficLightsY != 16 {
 		t.Fatalf("OpenWindow options mismatch: %+v", o)
 	}
@@ -606,7 +629,8 @@ func TestPreWindowSettingsAndHandshakeOrder(t *testing.T) {
 
 	// Send Config with position, visibility, and maximized state, and verify events + getters.
 	v.send(&remote.Config{
-		Width: 120, Height: 80, PixelWidth: 240, PixelHeight: 160, Scale: 2,
+		WindowID: 1,
+		Width:    120, Height: 80, PixelWidth: 240, PixelHeight: 160, Scale: 2,
 		X: 88, Y: 99, Focused: true, Visible: false, State: uint8(ggwd.WindowStateMaximized),
 		MonitorWidth: 1000, MonitorHeight: 800, RefreshRate: 60,
 	})
@@ -614,6 +638,7 @@ func TestPreWindowSettingsAndHandshakeOrder(t *testing.T) {
 	v.awaitTitle("winstate 2")
 
 	in, _ := viewer.Input(ggwd.KeyEvent{Key: ggwd.KeyQ, Pressed: true})
+	in.WindowID = 1
 	in.Seq = 1
 	v.send(&in)
 	v.awaitTitle("state pos=88,99 vis=false max=true min=false fs=false")
@@ -628,32 +653,33 @@ func TestWindowSettingsMenuAndAppEvents(t *testing.T) {
 	v.send(&remote.Ack{Seq: b.Seq})
 
 	in, _ := viewer.Input(ggwd.KeyEvent{Key: ggwd.KeyW, Pressed: true})
+	in.WindowID = 1
 	in.Seq = 1
 	v.send(&in)
 
 	// TitlebarHidden true -> TrafficLights (18,12) -> TrafficLights nil -> TitlebarHidden false -> MousePassthrough true.
-	o1 := v.await("TitlebarHidden=true", func(m remote.Message) bool {
-		o, ok := m.(*remote.OpenWindow)
-		return ok && o.TitlebarHidden && !o.TrafficLightsSet
-	}).(*remote.OpenWindow)
-	if !o1.TitlebarHidden {
-		t.Fatalf("o1 = %+v", o1)
+	u1 := v.await("TitlebarHidden=true", func(m remote.Message) bool {
+		u, ok := m.(*remote.UpdateWindow)
+		return ok && u.WindowID == 1 && u.Options.TitlebarHidden && !u.Options.TrafficLightsSet
+	}).(*remote.UpdateWindow)
+	if !u1.Options.TitlebarHidden {
+		t.Fatalf("u1 = %+v", u1)
 	}
 	v.await("TrafficLights=(18,12)", func(m remote.Message) bool {
-		o, ok := m.(*remote.OpenWindow)
-		return ok && o.TrafficLightsSet && o.TrafficLightsX == 18 && o.TrafficLightsY == 12
+		u, ok := m.(*remote.UpdateWindow)
+		return ok && u.WindowID == 1 && u.Options.TrafficLightsSet && u.Options.TrafficLightsX == 18 && u.Options.TrafficLightsY == 12
 	})
 	v.await("TrafficLights reset", func(m remote.Message) bool {
-		o, ok := m.(*remote.OpenWindow)
-		return ok && !o.TrafficLightsSet
+		u, ok := m.(*remote.UpdateWindow)
+		return ok && u.WindowID == 1 && !u.Options.TrafficLightsSet
 	})
 	v.await("TitlebarHidden=false", func(m remote.Message) bool {
-		o, ok := m.(*remote.OpenWindow)
-		return ok && !o.TitlebarHidden && !o.MousePassthrough
+		u, ok := m.(*remote.UpdateWindow)
+		return ok && u.WindowID == 1 && !u.Options.TitlebarHidden && !u.Options.MousePassthrough
 	})
 	v.await("MousePassthrough=true", func(m remote.Message) bool {
-		o, ok := m.(*remote.OpenWindow)
-		return ok && o.MousePassthrough
+		u, ok := m.(*remote.UpdateWindow)
+		return ok && u.WindowID == 1 && u.Options.MousePassthrough
 	})
 
 	sz := expect[*remote.SetSize](v)

@@ -23,6 +23,7 @@ import (
 	"image"
 	"io/fs"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,6 +41,7 @@ import (
 
 func init() {
 	newRemoteBackend = newRemoteUI
+	remoteEnvActive = func() bool { return os.Getenv(remote.EnvSocket) != "" }
 }
 
 // newRemoteUI returns the remote backend when the environment names a viewer's socket.
@@ -48,39 +50,54 @@ func newRemoteUI(u *UserInterface) remoteBackend {
 	if path == "" {
 		return nil
 	}
-	r := &remoteUI{u: u, path: path, wake: make(chan struct{}, 1), pixels: make(chan *remote.Pixels, 1)}
+	r := &remoteUI{
+		u:      u,
+		path:   path,
+		wake:   make(chan struct{}, 1),
+		pixels: make(chan *remote.Pixels, 1),
+		wins:   map[uint32]*remoteWindow{},
+	}
 	r.cond = sync.NewCond(&r.mu)
-	r.monitor = &Monitor{virtual: remoteMonitor{r}}
+	r.defaultMonitor = &Monitor{virtual: remoteMonitorSnapshot{}}
 	return r
 }
 
-// remoteUI runs the app with its one window shown by a viewer: see package ggwd/remote. The app
+// remoteUI runs the app with its windows shown by a viewer: see package ggwd/remote. The app
 // draws through ggfx's remote driver, whose batches it puts in shared memory for the viewer, and
-// takes its input, its window's size and scale and the system's color mode from the viewer.
+// takes its input, its windows' sizes and scales, its monitors, and the system's color mode from
+// the viewer.
 type remoteUI struct {
 	u    *UserInterface
 	path string
 	conn *remote.Conn
 	wake chan struct{}
 
-	// monitor is the viewer's window's monitor, whose values follow the Config.
-	monitor *Monitor
+	// defaultMonitor is returned when no monitor snapshot has arrived and no window is open.
+	defaultMonitor *Monitor
 
 	// appMsgM serializes flushing queued pre-OpenWindow app messages with subsequent live
-	// app-level messages (color mode, dock icon, menu) without holding mu across conn.Send.
+	// app-level messages (color mode, dock icon, menu, trays) without holding mu across conn.Send.
 	appMsgM sync.Mutex
 
-	// mu guards what the connection's reader and the loop share.
-	mu      sync.Mutex
-	cond    *sync.Cond
-	cfg     remote.Config
-	haveCfg bool
-	win     *remoteWindow
-	gone    bool // the connection ended
+	// mu guards what the connection's reader, window methods, and the loop share.
+	mu                  sync.Mutex
+	cond                *sync.Cond
+	nextWinID           uint32
+	wins                map[uint32]*remoteWindow
+	winOrder            []uint32
+	pendingCloses       []*remoteWindow
+	hadWindow           bool
+	closedSent          bool
+	monitors            []*Monitor
+	rawMonitors         []remote.Monitor
+	monitorsInitialized bool
+	colorModeVal        colormode.ColorMode
+	haveColorMode       bool
+	gone                bool // the connection ended
 	// connReady is set once the viewer welcomed the app, and conn may be used from any goroutine.
 	connReady bool
-	// windowOpened is set once OpenWindow has been sent; app-level messages sent earlier are queued
-	// here and flushed right after OpenWindow so the Hello -> OpenWindow handshake order holds.
+	// windowOpened is set once the first OpenWindow has been sent; app-level messages sent earlier
+	// are queued here and flushed right after OpenWindow so the handshake order holds.
 	windowOpened        bool
 	pendingColorModeSet bool
 	pendingColorMode    colormode.ColorMode
@@ -109,16 +126,16 @@ type remoteUI struct {
 	lastInput atomic.Uint64
 
 	// What the loop and the render thread share; a frame's flush is synchronous, so they take turns.
-	surface   *host.Surface
 	shm       *remote.SharedMemory
 	shmBytes  []byte // two slots of len(shmBytes)/2 bytes
 	seq       uint64
-	input     uint64 // the input the frame being flushed answers
-	presented bool   // whether that frame's flush presented
-	reported  uint64 // the last input a Batch or an Idle answered
+	input     atomic.Uint64 // the input the frame being flushed answers
+	presented bool          // whether that frame's flush presented
+	reported  uint64        // the last input a Batch or an Idle answered
 }
 
-// runApp connects to the viewer, sets up the remote driver and runs the loop.
+// runApp connects to the viewer, completes the v6 handshake, sets up the remote driver, and runs
+// the event loop.
 func (r *remoteUI) runApp(app App, options *RunOptions) error {
 	u := r.u
 	c, err := remote.Dial(r.path)
@@ -146,6 +163,34 @@ func (r *remoteUI) runApp(app App, options *RunOptions) error {
 	if err := c.Send(&remote.Hello{Version: remote.Version, PID: os.Getpid()}); err != nil {
 		return err
 	}
+
+	// Protocol v6 handshake: right after Hello, the viewer sends initial Monitors and
+	// SystemColorMode (in either order) so AppendMonitors and SystemColorMode are populated
+	// synchronously before StartEvent runs.
+	var gotMonitors, gotColorMode bool
+	for !gotMonitors || !gotColorMode {
+		hm, err := c.Receive()
+		if err != nil {
+			return fmt.Errorf("ggwd: the remote viewer at %s during handshake: %w", r.path, err)
+		}
+		switch hm := hm.(type) {
+		case *remote.Monitors:
+			if gotMonitors {
+				return fmt.Errorf("ggwd: the remote viewer at %s sent duplicate handshake Monitors", r.path)
+			}
+			gotMonitors = true
+			r.applyMonitors(hm, false)
+		case *remote.SystemColorMode:
+			if gotColorMode {
+				return fmt.Errorf("ggwd: the remote viewer at %s sent duplicate handshake SystemColorMode", r.path)
+			}
+			gotColorMode = true
+			r.applySystemColorMode(hm, false)
+		default:
+			return fmt.Errorf("ggwd: the remote viewer at %s sent %T during handshake, want Monitors or SystemColorMode", r.path, hm)
+		}
+	}
+
 	r.mu.Lock()
 	r.connReady = true
 	r.mu.Unlock()
@@ -196,11 +241,21 @@ func (r *remoteUI) releaseSharedMemory() {
 	}
 }
 
-// loop runs the app's events and frames until its window closes or the viewer goes away.
+// loop runs the app's events and frames until all windows close or the viewer goes away.
 func (r *remoteUI) loop(app App) (err error) {
 	u := r.u
 	u.setRunning(true)
 	defer func() {
+		if errors.Is(err, remote.ErrViewerGone) {
+			// Ensure every open window receives ClosedEvent regardless of which call
+			// (read, frame, Idle, Flush) observed the viewer disconnect first.
+			_ = u.dispatchEvents()
+		} else if errors.Is(err, RegularTermination) && !r.isGone() {
+			// When the app returns RegularTermination directly (e.g. ggui's App.Close,
+			// App.Quit, or last-window CloseEvent), dispose any remaining surfaces and
+			// ship remote.Closed if drainCloses has not already done so.
+			r.finishTermination()
+		}
 		u.setRunning(false)
 		if termErr := host.Terminate(); termErr != nil {
 			err = errors.Join(err, termErr)
@@ -212,11 +267,26 @@ func (r *remoteUI) loop(app App) (err error) {
 	if err := app.HandleEvent(StartEvent{}); err != nil {
 		return err
 	}
-	if r.window() == nil {
+	if r.eventsPending() {
+		if err := u.dispatchEvents(); err != nil {
+			return err
+		}
+	}
+	if allClosed, err := r.drainCloses(); err != nil {
+		return err
+	} else if allClosed || !r.hasOpenWindows() {
+		if err := u.dispatchEvents(); err != nil {
+			return err
+		}
+		if r.isGone() {
+			return remote.ErrViewerGone
+		}
 		return RegularTermination
 	}
 	for {
-		for !r.eventsPending() && !r.menuActionsPending() && !r.frameReady() && !r.ended() && !u.backgroundFrame.Load() {
+		for !r.eventsPending() && !r.menuActionsPending() && !r.closesPending() &&
+			!r.frameReady() && !r.minimizedFramePending() && !r.idleReady() &&
+			!r.ended() && !u.backgroundFrame.Load() {
 			<-r.wake
 		}
 		if err := u.error(); err != nil {
@@ -227,19 +297,26 @@ func (r *remoteUI) loop(app App) (err error) {
 			return err
 		}
 		input := r.lastInput.Load()
+		r.input.Store(input)
 		if err := u.dispatchEvents(); err != nil {
 			return err
 		}
 		r.dispatchMenuActions()
-		if r.ended() {
-			// The ClosedEvent the window's end queued.
+		if r.eventsPending() {
+			// Deliver any ClosedEvent (or other event) queued by menu/tray actions before
+			// drainCloses decides whether all windows have closed.
 			if err := u.dispatchEvents(); err != nil {
 				return err
 			}
-			r.mu.Lock()
-			gone := r.gone
-			r.mu.Unlock()
-			if gone {
+		}
+		if allClosed, err := r.drainCloses(); err != nil {
+			return err
+		} else if allClosed || r.ended() {
+			// Deliver any ClosedEvent queued by closing windows or viewer disconnect.
+			if err := u.dispatchEvents(); err != nil {
+				return err
+			}
+			if r.isGone() {
 				return remote.ErrViewerGone
 			}
 			return RegularTermination
@@ -255,18 +332,79 @@ func (r *remoteUI) loop(app App) (err error) {
 				}
 			}
 		}
+		if err := r.handleMinimizedWindows(); err != nil {
+			return err
+		}
 		if r.frameReady() {
 			if err := r.frame(input); err != nil {
+				return err
+			}
+		} else if !r.anyDrawableFrameWanted() && input > r.reported {
+			r.reported = input
+			if err := r.send(&remote.Idle{InputSeq: input}); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func (r *remoteUI) window() *remoteWindow {
+// finishTermination disposes any remaining window surfaces and ships a single remote.Closed
+// message when the loop exits via RegularTermination before drainCloses sent Closed.
+func (r *remoteUI) finishTermination() {
+	r.mu.Lock()
+	if r.closedSent || r.gone || !r.hadWindow {
+		r.mu.Unlock()
+		return
+	}
+	var toDispose []*remoteWindow
+	var lastID uint32
+	for _, w := range r.pendingCloses {
+		toDispose = append(toDispose, w)
+		lastID = w.id
+	}
+	r.pendingCloses = nil
+	for _, id := range r.winOrder {
+		if w := r.wins[id]; w != nil {
+			if !slices.Contains(toDispose, w) {
+				toDispose = append(toDispose, w)
+			}
+			lastID = w.id
+		}
+	}
+	clear(r.wins)
+	r.winOrder = nil
+	r.closedSent = true
+	r.mu.Unlock()
+
+	for _, w := range toDispose {
+		if w.surface != nil {
+			_ = w.surface.DisposeSync()
+			w.surface = nil
+		}
+	}
+	_, _ = host.Flush(false)
+	if lastID == 0 {
+		lastID = 1
+	}
+	_ = r.send(&remote.Closed{WindowID: lastID})
+}
+
+func (r *remoteUI) isGone() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.win
+	return r.gone
+}
+
+func (r *remoteUI) hasOpenWindows() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.wins) > 0
+}
+
+func (r *remoteUI) windowByID(id uint32) *remoteWindow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.wins[id]
 }
 
 func (r *remoteUI) eventsPending() bool {
@@ -280,6 +418,12 @@ func (r *remoteUI) menuActionsPending() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.menuSelected) > 0
+}
+
+func (r *remoteUI) closesPending() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.pendingCloses) > 0
 }
 
 func (r *remoteUI) dispatchMenuActions() {
@@ -327,13 +471,164 @@ func (r *remoteUI) takePendingRemoteTrays() []remoteTrayOp {
 	return ops
 }
 
-// ended reports whether the window closed, by the app or by the viewer going away.
+// ended reports whether the loop should terminate because the viewer went away or all opened
+// windows have closed (with no pending closes left to flush).
 func (r *remoteUI) ended() bool {
-	w := r.window()
-	return w != nil && w.closed.Load()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gone {
+		return true
+	}
+	return r.hadWindow && len(r.wins) == 0 && len(r.pendingCloses) == 0
 }
 
-// frameReady reports whether the window wants a frame that may run now. A frame runs when the
+// drainCloses runs on the loop goroutine outside any frame. It disposes surfaces of closed
+// windows, ships opDisposeSurface before sending CloseWindow for non-final closes, and emits a
+// single Closed message (without preceding CloseWindow messages) when all windows have closed.
+func (r *remoteUI) drainCloses() (bool, error) {
+	r.mu.Lock()
+	closing := r.pendingCloses
+	r.pendingCloses = nil
+	if len(closing) > 0 {
+		for _, w := range closing {
+			delete(r.wins, w.id)
+		}
+		r.winOrder = slices.DeleteFunc(r.winOrder, func(id uint32) bool {
+			_, ok := r.wins[id]
+			return !ok
+		})
+	}
+	remaining := len(r.wins)
+	hadWindow := r.hadWindow
+	gone := r.gone
+	r.mu.Unlock()
+
+	if len(closing) == 0 {
+		return gone || (hadWindow && remaining == 0), nil
+	}
+	var disposeErr error
+	for _, w := range closing {
+		if w.surface != nil {
+			if gone {
+				w.surface.Dispose()
+			} else if err := w.surface.DisposeSync(); err != nil && disposeErr == nil {
+				disposeErr = err
+			}
+			w.surface = nil
+		}
+	}
+	if gone {
+		return true, nil
+	}
+	if disposeErr != nil {
+		return false, disposeErr
+	}
+	if remaining == 0 {
+		r.mu.Lock()
+		alreadySent := r.closedSent
+		r.closedSent = true
+		r.mu.Unlock()
+		if alreadySent {
+			return true, nil
+		}
+		if _, err := host.Flush(false); err != nil {
+			return true, err
+		}
+		lastID := closing[len(closing)-1].id
+		if err := r.send(&remote.Closed{WindowID: lastID}); err != nil {
+			return true, err
+		}
+		return true, nil
+	}
+	// Flush opDisposeSurface in a batch before CloseWindow so the viewer never replays a pending
+	// batch for a surface whose window has already been torn down.
+	if _, err := host.Flush(false); err != nil {
+		return false, err
+	}
+	for _, w := range closing {
+		if err := r.send(&remote.CloseWindow{WindowID: w.id}); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// anyDrawableFrameWantedLocked reports whether at least one open window with positive pixel size
+// wants a frame. r.mu must be held.
+func (r *remoteUI) anyDrawableFrameWantedLocked() bool {
+	for _, id := range r.winOrder {
+		w := r.wins[id]
+		if w != nil && !w.closed.Load() && w.haveCfg && w.cfg.PixelWidth > 0 && w.cfg.PixelHeight > 0 && w.context.wantsFrame() {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *remoteUI) anyDrawableFrameWanted() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.anyDrawableFrameWantedLocked()
+}
+
+// minimizedFramePending reports whether any open window with zero pixel dimensions (e.g.
+// minimized on Windows) has a frame request that needs to be retired so the loop does not spin.
+func (r *remoteUI) minimizedFramePending() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gone {
+		return false
+	}
+	for _, id := range r.winOrder {
+		w := r.wins[id]
+		if w != nil && !w.closed.Load() && w.haveCfg && (w.cfg.PixelWidth <= 0 || w.cfg.PixelHeight <= 0) && w.context.wantsFrame() {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *remoteUI) handleMinimizedWindows() error {
+	r.mu.Lock()
+	var minimized []*remoteWindow
+	for _, id := range r.winOrder {
+		w := r.wins[id]
+		if w != nil && !w.closed.Load() && w.haveCfg && (w.cfg.PixelWidth <= 0 || w.cfg.PixelHeight <= 0) && w.context.wantsFrame() {
+			w.context.frameRequested.Store(false)
+			if !w.minimizedSent {
+				w.minimizedSent = true
+				minimized = append(minimized, w)
+			}
+		}
+	}
+	r.mu.Unlock()
+	if len(minimized) == 0 {
+		return nil
+	}
+	f, err := host.BeginFrame()
+	if err != nil {
+		return err
+	}
+	for _, w := range minimized {
+		if !w.closed.Load() && w.surface != nil {
+			_, _ = f.Screen(w.surface, 0, 0)
+		}
+	}
+	if err := f.End(); err != nil {
+		return err
+	}
+	_, err = host.Flush(false)
+	return err
+}
+
+func (r *remoteUI) idleReady() bool {
+	if r.lastInput.Load() <= r.reported {
+		return false
+	}
+	return !r.anyDrawableFrameWanted()
+}
+
+// frameReady reports whether any window wants a frame that may run now. A frame runs when the
 // viewer has acked every batch, so that an animation runs no faster than the viewer shows it;
 // and, with one batch in flight, when there is input the batch does not answer: such a frame is
 // drawn at once rather than a viewer's frame later, which would add that frame to the input's
@@ -341,8 +636,7 @@ func (r *remoteUI) ended() bool {
 func (r *remoteUI) frameReady() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.win == nil || r.win.closed.Load() || r.gone || !r.haveCfg || r.cfg.PixelWidth <= 0 || r.cfg.PixelHeight <= 0 ||
-		!r.win.context.wantsFrame() {
+	if r.gone || !r.anyDrawableFrameWantedLocked() {
 		return false
 	}
 	switch {
@@ -366,29 +660,57 @@ func (r *remoteUI) release(seq uint64) {
 	r.mu.Unlock()
 }
 
-// frame runs one frame on the remote surface. Its flush ships the frame's batch.
+type readyWindow struct {
+	w   *remoteWindow
+	cfg remote.Config
+}
+
+// frame runs one frame across all ready open windows. Its single flush ships one batch.
 func (r *remoteUI) frame(input uint64) error {
-	w := r.window()
 	r.mu.Lock()
-	cfg := r.cfg
+	var ready []readyWindow
+	for _, id := range r.winOrder {
+		w := r.wins[id]
+		if w != nil && !w.closed.Load() && w.haveCfg && w.cfg.PixelWidth > 0 && w.cfg.PixelHeight > 0 && w.context.wantsFrame() {
+			w.context.frameRequested.Store(false)
+			ready = append(ready, readyWindow{w: w, cfg: w.cfg})
+		}
+	}
 	r.mu.Unlock()
-	w.context.frameRequested.Store(false)
+	if len(ready) == 0 {
+		if input > r.reported {
+			r.reported = input
+			return r.send(&remote.Idle{InputSeq: input})
+		}
+		return nil
+	}
 
 	f, err := host.BeginFrame()
 	if err != nil {
 		return err
 	}
-	screen, ok := f.Screen(r.surface, max(0, cfg.PixelWidth), max(0, cfg.PixelHeight))
-	r.input, r.presented = input, false
+	r.input.Store(input)
+	r.presented = false
+	var anyOK bool
 	var herr error
-	if ok {
-		herr = r.u.app.HandleEvent(FrameEvent{
-			Window:    w,
-			Screen:    screen,
-			Scale:     cfg.Scale,
-			Kept:      r.surface.Kept(),
-			SetDamage: r.surface.SetDamage,
-		})
+	for _, item := range ready {
+		if item.w.closed.Load() || item.w.surface == nil {
+			continue
+		}
+		screen, ok := f.Screen(item.w.surface, max(0, item.cfg.PixelWidth), max(0, item.cfg.PixelHeight))
+		if ok {
+			anyOK = true
+			herr = r.u.app.HandleEvent(FrameEvent{
+				Window:    item.w,
+				Screen:    screen,
+				Scale:     item.cfg.Scale,
+				Kept:      item.w.surface.Kept(),
+				SetDamage: item.w.surface.SetDamage,
+			})
+			if herr != nil {
+				break
+			}
+		}
 	}
 	if err := f.End(); err != nil {
 		return err
@@ -396,7 +718,7 @@ func (r *remoteUI) frame(input uint64) error {
 	if herr != nil {
 		return herr
 	}
-	if _, err := host.Flush(ok); err != nil {
+	if _, err := host.Flush(anyOK); err != nil {
 		return err
 	}
 	if !r.presented && input > r.reported {
@@ -427,17 +749,21 @@ func (r *remoteUI) read() {
 		switch m := m.(type) {
 		case *remote.Config:
 			r.configure(m)
+		case *remote.Monitors:
+			r.applyMonitors(m, true)
+		case *remote.SystemColorMode:
+			r.applySystemColorMode(m, true)
 		case *remote.Input:
-			w := r.window()
-			if w == nil {
-				continue
+			if w := r.windowByID(m.WindowID); w != nil && !w.closed.Load() {
+				if ev := inputEvent(w, m); ev != nil {
+					u.pushEvent(ev)
+				}
 			}
-			if ev := inputEvent(w, m); ev != nil {
-				u.pushEvent(ev)
-			}
+			// Always advance lastInput (after pushEvent) so stale input for a just-closed window
+			// still gets answered by Idle or the next Batch rather than stalling the viewer.
 			r.lastInput.Store(m.Seq)
 		case *remote.Close:
-			if w := r.window(); w != nil {
+			if w := r.windowByID(m.WindowID); w != nil && !w.closed.Load() {
 				u.pushEvent(CloseEvent{Window: w})
 			}
 		case *remote.Ack:
@@ -470,14 +796,19 @@ func (r *remoteUI) read() {
 	}
 }
 
-// lost ends the window when the viewer goes away: the app gets its ClosedEvent, and the loop ends
-// with ErrViewerGone.
+// lost ends all open windows when the viewer goes away: each open window gets its ClosedEvent,
+// and the loop ends with ErrViewerGone.
 func (r *remoteUI) lost() {
 	r.mu.Lock()
 	first := !r.gone
 	r.gone = true
 	r.cond.Broadcast()
-	w := r.win
+	var open []*remoteWindow
+	for _, id := range r.winOrder {
+		if w := r.wins[id]; w != nil && w.committed {
+			open = append(open, w)
+		}
+	}
 	r.mu.Unlock()
 	if !first {
 		return
@@ -492,23 +823,70 @@ func (r *remoteUI) lost() {
 		delete(r.clipboardWait, seq)
 	}
 	r.clipboardM.Unlock()
-	if w != nil && w.closed.CompareAndSwap(false, true) {
-		r.u.pushEvent(ClosedEvent{Window: w})
+	for _, w := range open {
+		if w.closed.CompareAndSwap(false, true) {
+			r.u.pushEvent(ClosedEvent{Window: w})
+		}
 	}
 	r.wakeLoop()
 }
 
-// configure takes the viewer's window as it is now, and tells the app what changed.
+// applyMonitors updates the app's monitor snapshot and any per-window monitor assignments
+// atomically, pushing one MonitorEvent when the connected monitor list changed after handshake.
+func (r *remoteUI) applyMonitors(m *remote.Monitors, emitEvent bool) {
+	snaps := make([]*Monitor, len(m.Monitors))
+	for i, rm := range m.Monitors {
+		snaps[i] = &Monitor{virtual: remoteMonitorSnapshot{m: rm}}
+	}
+	rawCopy := slices.Clone(m.Monitors)
+
+	r.mu.Lock()
+	changed := r.monitorsInitialized && !slices.Equal(r.rawMonitors, rawCopy)
+	r.monitors = snaps
+	r.rawMonitors = rawCopy
+	r.monitorsInitialized = true
+	for _, wm := range m.WindowMonitors {
+		if w := r.wins[wm.WindowID]; w != nil {
+			w.cfg.MonitorID = wm.MonitorID
+		}
+	}
+	r.mu.Unlock()
+
+	if emitEvent && changed {
+		r.u.pushEvent(MonitorEvent{})
+	}
+}
+
+func (r *remoteUI) applySystemColorMode(m *remote.SystemColorMode, emitEvent bool) {
+	next := colormode.ColorMode(m.Mode)
+	r.mu.Lock()
+	old, had := r.colorModeVal, r.haveColorMode
+	r.colorModeVal, r.haveColorMode = next, true
+	r.mu.Unlock()
+	if emitEvent && had && old != next {
+		r.u.pushEvent(SystemColorModeEvent{Mode: next})
+	}
+}
+
+// configure takes one viewer window as it is now, and tells the app what changed.
 func (r *remoteUI) configure(c *remote.Config) {
 	u := r.u
 	r.mu.Lock()
-	old, had := r.cfg, r.haveCfg
-	r.cfg, r.haveCfg = *c, true
-	w := r.win
-	r.mu.Unlock()
-	if w == nil {
+	w := r.wins[c.WindowID]
+	if w == nil || w.closed.Load() {
+		r.mu.Unlock()
 		return
 	}
+	old, had := w.cfg, w.haveCfg
+	w.cfg, w.haveCfg = *c, true
+	if c.PixelWidth > 0 && c.PixelHeight > 0 {
+		w.minimizedSent = false
+	}
+	if !r.haveColorMode && c.ColorMode != 0 {
+		r.colorModeVal = colormode.ColorMode(c.ColorMode)
+	}
+	r.mu.Unlock()
+
 	if !had || old.Width != c.Width || old.Height != c.Height || old.Scale != c.Scale ||
 		old.PixelWidth != c.PixelWidth || old.PixelHeight != c.PixelHeight {
 		u.pushEvent(ResizeEvent{Window: w, Width: c.Width, Height: c.Height, Scale: c.Scale})
@@ -516,35 +894,19 @@ func (r *remoteUI) configure(c *remote.Config) {
 	if !had || old.X != c.X || old.Y != c.Y {
 		u.pushEvent(MoveEvent{Window: w, X: c.X, Y: c.Y})
 	}
-	if old.Focused != c.Focused {
+	if !had || old.Focused != c.Focused {
 		u.pushEvent(FocusEvent{Window: w, Focused: c.Focused})
 	}
 	if (had && old.State != c.State) || (!had && c.State != 0) {
 		u.pushEvent(WindowStateEvent{Window: w, State: WindowState(c.State)})
 	}
-	if had && old.ColorMode != c.ColorMode {
-		u.pushEvent(SystemColorModeEvent{Mode: colormode.ColorMode(c.ColorMode)})
-	}
-	if had && (old.MonitorWidth != c.MonitorWidth || old.MonitorHeight != c.MonitorHeight || old.Scale != c.Scale) {
-		u.pushEvent(MonitorEvent{})
-	}
 	w.context.requestFrame()
 }
 
-func (r *remoteUI) config() remote.Config {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.cfg
-}
-
-func (r *remoteUI) configWithState() (remote.Config, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.cfg, r.haveCfg
-}
-
 func (r *remoteUI) colorMode() colormode.ColorMode {
-	return colormode.ColorMode(r.config().ColorMode)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.colorModeVal
 }
 
 // remoteTransport is ggfx's transport to the viewer: the batches go through the shared memory,
@@ -558,7 +920,7 @@ func (t remoteTransport) Send(batch []byte, present bool) error {
 	}
 	if present {
 		r.presented = true
-		r.reported = r.input
+		r.reported = r.input.Load()
 	}
 	return nil
 }
@@ -600,7 +962,8 @@ func (r *remoteUI) ship(batch []byte, present bool, read *remote.ReadRequest) er
 		r.mu.Unlock()
 		return remote.ErrViewerGone
 	}
-	r.busy[slot], r.busyInput[slot] = true, r.input
+	inputSeq := r.input.Load()
+	r.busy[slot], r.busyInput[slot] = true, inputSeq
 	r.mu.Unlock()
 
 	if grow {
@@ -620,7 +983,7 @@ func (r *remoteUI) ship(batch []byte, present bool, read *remote.ReadRequest) er
 	r.seq = seq
 	return r.send(&remote.Batch{
 		Seq:      seq,
-		InputSeq: r.input,
+		InputSeq: inputSeq,
 		Present:  present,
 		Offset:   int64(offset),
 		Length:   int64(len(batch)),
@@ -628,31 +991,47 @@ func (r *remoteUI) ship(batch []byte, present bool, read *remote.ReadRequest) er
 	})
 }
 
+func (r *remoteUI) allocWindowIDLocked() uint32 {
+	for {
+		r.nextWinID++
+		if r.nextWinID == 0 {
+			r.nextWinID = 1
+		}
+		if _, exists := r.wins[r.nextWinID]; !exists {
+			return r.nextWinID
+		}
+	}
+}
+
 func (r *remoteUI) newWindow(o *WindowOptions, handle any) (AppWindow, error) {
 	u := r.u
 	if u.app == nil || !u.isRunning() {
 		return nil, errors.New("ui: NewWindow can be called only while RunApp runs")
 	}
-	r.mu.Lock()
-	if r.win != nil {
-		r.mu.Unlock()
-		return nil, errors.New("ui: an app shown by a remote viewer has one window")
+	var monitorID string
+	if o.Monitor != nil {
+		monitorID = o.Monitor.ID()
 	}
-	w := &remoteWindow{r: r, handle: handle}
-	w.context = newEventContext(u.app, w)
-	r.win = w
-	cfg, have := r.cfg, r.haveCfg
+
+	r.mu.Lock()
+	if r.gone {
+		r.mu.Unlock()
+		return nil, remote.ErrViewerGone
+	}
+	id := r.allocWindowIDLocked()
 	r.mu.Unlock()
 
+	var surf *host.Surface
 	var err error
 	if callErr := u.mainThread.Call(func() {
-		r.surface, err = host.NewSurface(host.RemoteTarget{}, false)
+		surf, err = host.NewSurface(host.RemoteTarget{ID: id}, false)
 	}); callErr != nil {
 		return nil, callErr
 	}
 	if err != nil {
 		return nil, err
 	}
+
 	width, height := o.Width, o.Height
 	if width <= 0 || height <= 0 {
 		width, height = 640, 480
@@ -663,44 +1042,98 @@ func (r *remoteUI) newWindow(o *WindowOptions, handle any) (AppWindow, error) {
 		}
 		return float64(v)
 	}
+	w := &remoteWindow{
+		id:                 id,
+		r:                  r,
+		handle:             handle,
+		surface:            surf,
+		requestedMonitorID: monitorID,
+	}
+	w.context = newEventContext(u.app, w)
+	w.fallbackMonitor = &Monitor{virtual: remoteFallbackMonitor{w: w}}
 	w.options = remote.OpenWindow{
-		Title: o.Title, Width: float64(width), Height: float64(height),
-		PositionSet: o.PositionSet, X: float64(o.X), Y: float64(o.Y),
-		Resizable: o.Resizable,
-		MinWidth:  limit(o.MinWidth), MinHeight: limit(o.MinHeight), MaxWidth: limit(o.MaxWidth), MaxHeight: limit(o.MaxHeight),
-		Decorated: o.Decorated, Floating: o.Floating,
-		Hidden: !o.Visible, Maximized: o.Maximized, Unfocused: o.Unfocused,
+		WindowID:         id,
+		Identity:         o.Identity,
+		MonitorID:        monitorID,
+		Title:            o.Title,
+		Width:            float64(width),
+		Height:           float64(height),
+		PositionSet:      o.PositionSet,
+		X:                float64(o.X),
+		Y:                float64(o.Y),
+		Resizable:        o.Resizable,
+		MinWidth:         limit(o.MinWidth),
+		MinHeight:        limit(o.MinHeight),
+		MaxWidth:         limit(o.MaxWidth),
+		MaxHeight:        limit(o.MaxHeight),
+		Decorated:        o.Decorated,
+		Floating:         o.Floating,
+		Hidden:           !o.Visible,
+		Maximized:        o.Maximized,
+		Unfocused:        o.Unfocused,
 		TitlebarHidden:   o.TitlebarHidden,
-		TrafficLightsSet: o.TrafficLightsSet, TrafficLightsX: float64(o.TrafficLights.X), TrafficLightsY: float64(o.TrafficLights.Y),
-		Transparent: o.Transparent,
+		TrafficLightsSet: o.TrafficLightsSet,
+		TrafficLightsX:   float64(o.TrafficLights.X),
+		TrafficLightsY:   float64(o.TrafficLights.Y),
+		Transparent:      o.Transparent,
 	}
+	w.textInput.WindowID = id
+
+	// Register w in r.wins BEFORE sending OpenWindow (with committed=false so r.lost never
+	// emits ClosedEvent for an uncommitted handle whose ggwd.Window.ui is still nil).
+	r.mu.Lock()
+	if r.gone {
+		r.mu.Unlock()
+		surf.Dispose()
+		return nil, remote.ErrViewerGone
+	}
+	r.wins[id] = w
+	r.winOrder = append(r.winOrder, id)
+	firstOpen := !r.windowOpened
+	r.mu.Unlock()
+
 	opts := w.options
-	if err := r.send(&opts); err != nil {
-		return nil, err
+	if err := r.conn.Send(&opts); err != nil {
+		r.mu.Lock()
+		delete(r.wins, id)
+		r.winOrder = slices.DeleteFunc(r.winOrder, func(x uint32) bool { return x == id })
+		r.mu.Unlock()
+		surf.Dispose()
+		r.lost()
+		return nil, remote.ErrViewerGone
 	}
-	if err := r.flushPendingAfterOpen(); err != nil {
-		return nil, err
+
+	r.mu.Lock()
+	w.committed = true
+	r.hadWindow = true
+	lostDuringOpen := r.gone
+	r.mu.Unlock()
+	if lostDuringOpen {
+		if w.closed.CompareAndSwap(false, true) {
+			u.pushEvent(ClosedEvent{Window: w})
+		}
+		r.wakeLoop()
+		return w, nil
 	}
-	if have {
-		u.pushEvent(ResizeEvent{Window: w, Width: cfg.Width, Height: cfg.Height, Scale: cfg.Scale})
-		u.pushEvent(MoveEvent{Window: w, X: cfg.X, Y: cfg.Y})
-		if cfg.Focused {
-			u.pushEvent(FocusEvent{Window: w, Focused: true})
-		}
-		if cfg.State != 0 {
-			u.pushEvent(WindowStateEvent{Window: w, State: WindowState(cfg.State)})
-		}
+	if firstOpen {
+		// OpenWindow already succeeded, so return (w, nil) even if flushing deferred app
+		// settings hits ErrViewerGone; the loop will deliver ClosedEvent and exit cleanly.
+		_ = r.flushPendingAfterOpen()
 	}
 	return w, nil
 }
 
 // flushPendingAfterOpen marks the handshake complete and sends any app-level settings that were
-// set before NewWindow (preferred color mode, dock icon, remote menu).
+// set before the first NewWindow (preferred color mode, dock icon, remote menu, trays).
 func (r *remoteUI) flushPendingAfterOpen() error {
 	r.appMsgM.Lock()
 	defer r.appMsgM.Unlock()
 
 	r.mu.Lock()
+	if r.windowOpened {
+		r.mu.Unlock()
+		return nil
+	}
 	r.windowOpened = true
 	var queued []remote.Message
 	if r.pendingColorModeSet {
@@ -936,11 +1369,36 @@ func (r *remoteUI) runOnMainThread(f func()) {
 }
 
 func (r *remoteUI) appendMonitors(monitors []*Monitor) []*Monitor {
-	return append(monitors, r.monitor)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.monitorsInitialized {
+		return append(monitors, r.monitors...)
+	}
+	if len(r.winOrder) > 0 {
+		if w := r.wins[r.winOrder[0]]; w != nil && !w.closed.Load() {
+			return append(monitors, w.fallbackMonitor)
+		}
+	}
+	return append(monitors, r.defaultMonitor)
 }
 
 func (r *remoteUI) monitorDeviceScaleFactor() float64 {
-	return remoteMonitor{r}.deviceScaleFactor()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range r.winOrder {
+		if w := r.wins[id]; w != nil && !w.closed.Load() && w.haveCfg && w.cfg.Focused && w.cfg.Scale > 0 {
+			return w.cfg.Scale
+		}
+	}
+	if len(r.monitors) > 0 {
+		return r.monitors[0].DeviceScaleFactor()
+	}
+	for _, id := range r.winOrder {
+		if w := r.wins[id]; w != nil && !w.closed.Load() && w.haveCfg && w.cfg.Scale > 0 {
+			return w.cfg.Scale
+		}
+	}
+	return 1
 }
 
 // clipboardTimeout is how long clipboardText waits for the viewer's answer.
@@ -992,28 +1450,57 @@ func (r *remoteUI) setClipboardText(text string) error {
 	return r.send(&remote.SetClipboard{Text: text})
 }
 
-// connected reports whether the app talks to its viewer: from its Welcome on, until it goes.
+// connected reports whether the app talks to its viewer: from handshake completion on, until it goes.
 func (r *remoteUI) connected() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.connReady && !r.gone
 }
 
-// remoteMonitor is the viewer's window's monitor, as the last Config described it. As a virtual
-// monitor, it has no name and no known refresh rate.
-type remoteMonitor struct{ r *remoteUI }
+// remoteMonitorSnapshot is an immutable virtualMonitorSource populated from a remote.Monitor.
+type remoteMonitorSnapshot struct {
+	m remote.Monitor
+}
 
-func (m remoteMonitor) deviceScaleFactor() float64 {
-	if s := m.r.config().Scale; s > 0 {
+func (s remoteMonitorSnapshot) id() string                   { return s.m.ID }
+func (s remoteMonitorSnapshot) name() string                 { return s.m.Name }
+func (s remoteMonitorSnapshot) position() (float64, float64) { return s.m.X, s.m.Y }
+func (s remoteMonitorSnapshot) outsideSize() (float64, float64) {
+	return s.m.Width, s.m.Height
+}
+func (s remoteMonitorSnapshot) workArea() (float64, float64, float64, float64) {
+	return s.m.WorkX, s.m.WorkY, s.m.WorkWidth, s.m.WorkHeight
+}
+func (s remoteMonitorSnapshot) deviceScaleFactor() float64 {
+	if s.m.Scale > 0 {
+		return s.m.Scale
+	}
+	return 1
+}
+func (s remoteMonitorSnapshot) refreshRate() int { return s.m.RefreshRate }
+
+// remoteFallbackMonitor provides per-window monitor values from w's last Config when the viewer
+// has not sent a matching monitor in Monitors.
+type remoteFallbackMonitor struct{ w *remoteWindow }
+
+func (m remoteFallbackMonitor) id() string                   { return m.w.config().MonitorID }
+func (m remoteFallbackMonitor) name() string                 { return "" }
+func (m remoteFallbackMonitor) position() (float64, float64) { return 0, 0 }
+func (m remoteFallbackMonitor) outsideSize() (float64, float64) {
+	c := m.w.config()
+	return c.MonitorWidth, c.MonitorHeight
+}
+func (m remoteFallbackMonitor) workArea() (float64, float64, float64, float64) {
+	c := m.w.config()
+	return 0, 0, c.MonitorWidth, c.MonitorHeight
+}
+func (m remoteFallbackMonitor) deviceScaleFactor() float64 {
+	if s := m.w.config().Scale; s > 0 {
 		return s
 	}
 	return 1
 }
-
-func (m remoteMonitor) outsideSize() (float64, float64) {
-	c := m.r.config()
-	return c.MonitorWidth, c.MonitorHeight
-}
+func (m remoteFallbackMonitor) refreshRate() int { return m.w.config().RefreshRate }
 
 func modsFromRemote(m remote.Mods) KeyModifiers {
 	return KeyModifiers{

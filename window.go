@@ -72,6 +72,10 @@ type WindowOptions struct {
 	MinHeight float64
 	MaxWidth  float64
 	MaxHeight float64
+
+	// Identity optionally names the window across restarts of a remote app so a remote viewer can
+	// match and reuse the same host window. Ignored on local desktop and browser backends.
+	Identity string
 }
 
 // Window is a window created by NewWindow. Its methods can be called from any goroutine, and do
@@ -107,6 +111,7 @@ func NewWindow(o *WindowOptions) (*Window, error) {
 		MinHeight:   dip(o.MinHeight),
 		MaxWidth:    dip(o.MaxWidth),
 		MaxHeight:   dip(o.MaxHeight),
+		Identity:    o.Identity,
 	}
 	if o.Position != nil {
 		uo.X, uo.Y, uo.PositionSet = dip(o.Position.X), dip(o.Position.Y), true

@@ -160,6 +160,8 @@ type WindowOptions struct {
 	MinHeight int
 	MaxWidth  int
 	MaxHeight int
+
+	Identity string
 }
 
 // Event is what an App receives. Every event but StartEvent, WakeEvent, SystemColorModeEvent and
