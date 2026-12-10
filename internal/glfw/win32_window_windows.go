@@ -611,6 +611,12 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 				return 0
 			}
 			inputMonitorConfiguration()
+
+		case _WM_ENDSESSION:
+			if hWnd == _glfw.platformWindow.helperWindowHandle {
+				handleWin32EndSession(wParam != 0)
+				return 0
+			}
 		}
 
 		return uintptr(_DefWindowProcW(hWnd, uMsg, wParam, lParam))
@@ -672,6 +678,9 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 			window.platformIconifyWindow()
 		}
 
+		if window.native.composing {
+			window.inputComposition("", 0, 0, true)
+		}
 		window.inputWindowFocus(false)
 		return 0
 
@@ -692,6 +701,10 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 
 	case _WM_CLOSE:
 		window.inputWindowCloseRequest()
+		return 0
+
+	case _WM_ENDSESSION:
+		handleWin32EndSession(wParam != 0)
 		return 0
 
 	case _WM_INPUTLANGCHANGE:
@@ -2440,6 +2453,32 @@ func platformRawMouseMotionSupported() bool {
 	return true
 }
 
+// requestWin32AppQuit notifies the app of a process-level quit request before
+// posting close requests to all open windows, matching macOS's
+// applicationShouldTerminate: order.
+func requestWin32AppQuit() {
+	inputQuitRequest()
+	for _, window := range _glfw.windows {
+		window.inputWindowCloseRequest()
+	}
+}
+
+// handleWin32EndSession handles WM_ENDSESSION. When ending is true (wParam != 0),
+// it emits QuitEvent followed by CloseEvent for every open window once across
+// all top-level windows (including the hidden helper window). When ending is
+// false, the OS cancelled shutdown so the deduplication flag is cleared.
+func handleWin32EndSession(ending bool) {
+	if !ending {
+		_glfw.platformWindow.endSessionQuitSent = false
+		return
+	}
+	if _glfw.platformWindow.endSessionQuitSent {
+		return
+	}
+	_glfw.platformWindow.endSessionQuitSent = true
+	requestWin32AppQuit()
+}
+
 func platformPollEvents() error {
 	if len(_glfw.errors) > 0 {
 		return _glfw.errors[0]
@@ -2449,11 +2488,10 @@ func platformPollEvents() error {
 	for _PeekMessageW(&msg, 0, 0, 0, _PM_REMOVE) {
 		if msg.message == _WM_QUIT {
 			// NOTE: While GLFW does not itself post WM_QUIT, other processes
-			//       may post it to this one, for example Task Manager
-			// HACK: Treat WM_QUIT as a close on all windows
-			for _, window := range _glfw.windows {
-				window.inputWindowCloseRequest()
-			}
+			//       may post it to this one, for example Task Manager or an installer.
+			// Notify the app of a quit request before closing windows so tray-mode
+			// apps can distinguish a real quit from clicking a window close button.
+			requestWin32AppQuit()
 		} else {
 			_TranslateMessage(&msg)
 			_DispatchMessageW(&msg)

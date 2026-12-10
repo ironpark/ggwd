@@ -284,6 +284,7 @@ const (
 	_WM_DROPFILES                                              = 0x0233
 	_WM_DWMCOMPOSITIONCHANGED                                  = 0x031E
 	_WM_DWMCOLORIZATIONCOLORCHANGED                            = 0x0320
+	_WM_ENDSESSION                                             = 0x0016
 	_WM_ENTERMENULOOP                                          = 0x0211
 	_WM_ENTERSIZEMOVE                                          = 0x0231
 	_WM_ERASEBKGND                                             = 0x0014

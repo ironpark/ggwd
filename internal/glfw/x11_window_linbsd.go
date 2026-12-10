@@ -1269,7 +1269,7 @@ func processEventWithOptions(event *_XEvent, skipFilter bool) error {
 		key := translateKey(keycode)
 		mods := translateState(event.xkey().State)
 		window.platform.lastMods = mods
-		plain := mods&(ModControl|ModAlt) == 0
+		plain := mods&(ModControl|ModAlt|ModSuper) == 0
 
 		if window.platform.ic == 0 {
 			var keysym _KeySym
@@ -1334,13 +1334,9 @@ func processEventWithOptions(event *_XEvent, skipFilter bool) error {
 			}
 
 			if status == _XLookupChars || status == _XLookupBoth {
-				text := string(chars[:count])
-				for _, codepoint := range text {
-					window.inputChar(codepoint, mods, plain)
-				}
-				// The input method commits a whole string at once, so it
-				// is reported as one event rather than per character.
-				window.inputText(text, plain)
+				// The input method commits a whole string at once, so deliver it
+				// atomically after filtering any composition discarded by reset.
+				window.emitXIMText(string(chars[:count]), mods, plain)
 			}
 		}
 
@@ -1767,6 +1763,10 @@ func processEventWithOptions(event *_XEvent, skipFilter bool) error {
 
 		if window.platform.ic != 0 {
 			xUnsetICFocus(window.platform.ic)
+			if window.native.composing || len(window.platform.preeditText) > 0 {
+				window.clearPreedit()
+				window.inputPreedit()
+			}
 		}
 
 		if window.monitor != nil && window.autoIconify {

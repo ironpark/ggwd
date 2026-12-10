@@ -82,4 +82,7 @@ type platformLibraryWindowState struct {
 	isRemoteSession bool
 	// blankCursor is an invisible cursor, needed for special cases (see WM_INPUT handler)
 	blankCursor _HCURSOR
+	// endSessionQuitSent deduplicates WM_ENDSESSION across multiple top-level windows
+	// (including the hidden helper window) during the same OS logoff/shutdown sequence.
+	endSessionQuitSent bool
 }

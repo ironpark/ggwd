@@ -96,6 +96,14 @@ func (c *Composition) SelectionRangeInBytes() (start, end int) {
 	return c.selStart, c.selEnd
 }
 
+// IsSurroundingTextReplaced reports whether this composition update replaced
+// part of the session's surrounding text.
+func (c *Composition) IsSurroundingTextReplaced() bool { return false }
+
+// SurroundingText returns the surrounding prefix and suffix remaining around
+// the composition after replacement.
+func (c *Composition) SurroundingText() (before, after string) { return "", "" }
+
 // Commit describes the data the IME recorded when committing. It is passed
 // to [Composer.OnCommit].
 //
@@ -286,4 +294,26 @@ func (c *Composer) dispatchEndByUser() {
 	if c.OnEndByUser != nil {
 		c.OnEndByUser()
 	}
+}
+
+type contextRebaser interface {
+	rebaseContext(before, after string)
+}
+
+// Rebase updates c's active session surrounding text after an external edit so
+// subsequent diffs and platform queries apply against the new text.
+func Rebase(c *Composer, before, after string) {
+	if c == nil || c.s == nil || c.s.IsClosed() {
+		return
+	}
+	c.s.textBeforeCaret, c.s.textAfterCaret = before, after
+	if r, ok := theTextInput.backend().(contextRebaser); ok {
+		r.rebaseContext(before, after)
+	}
+}
+
+// Disable cancels any active text-input session and abandons its target.
+func Disable() {
+	theTextInput.cancelSessionIfNeeded()
+	theTextInput.abandonTarget()
 }

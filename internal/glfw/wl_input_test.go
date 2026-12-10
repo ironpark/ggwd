@@ -117,7 +117,7 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 	var texts []textEvt
 	var ximCommits []string
 
-	w.SetCompositionCallback(func(text string, start, end int, done bool) {
+	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool) {
 		comps = append(comps, compEvt{text, start, end, done})
 	})
 	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool) {
@@ -162,7 +162,7 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 	// 3. Syllable split: commit "한" + new preedit "ㄱ" in a single done.
 	// Order MUST be: clear prior preedit -> commit "한" -> set new preedit "ㄱ".
 	var order []string
-	w.SetCompositionCallback(func(text string, start, end int, done bool) {
+	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool) {
 		if done {
 			order = append(order, "comp:done")
 		} else {
@@ -220,6 +220,34 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 	}
 	if ime.hasPendingPreedit || ime.hasPendingCommit || ime.hasPendingDelete {
 		t.Fatalf("pending flags were not cleared after done")
+	}
+
+	// 5. Mid-rune delete_surrounding_text snaps to valid UTF-8 rune boundaries.
+	w.native.before = "가나"
+	w.native.after = "다라"
+	ime.pendingDelBefore = 1 // mid-rune inside "나" (3 bytes) -> snaps to whole 3-byte rune
+	ime.pendingDelAfter = 2  // mid-rune inside "다" (3 bytes) -> snaps to whole 3-byte rune
+	ime.hasPendingDelete = true
+	ime.pendingCommit = "마"
+	ime.hasPendingCommit = true
+	wlIMEApplyDone(ime, 1)
+	if !utf8.ValidString(w.native.before) || !utf8.ValidString(w.native.after) {
+		t.Fatalf("invalid UTF-8 after mid-rune delete: before=%q after=%q", w.native.before, w.native.after)
+	}
+	if w.native.before != "가마" || w.native.after != "라" {
+		t.Fatalf("snapped surrounding = (%q, %q), want (\"가마\", \"라\")", w.native.before, w.native.after)
+	}
+
+	// 6. Stale done event predating minValidSerial (from disable/reset/re-enable) is ignored.
+	ime.minValidSerial = 10
+	ime.serial = 10
+	ime.pendingCommit = "스테일"
+	ime.hasPendingCommit = true
+	if resync := wlIMEApplyDone(ime, 9); resync {
+		t.Fatalf("stale serial should be ignored without resync")
+	}
+	if w.native.before != "가마" {
+		t.Fatalf("stale commit mutated buffer: %q", w.native.before)
 	}
 }
 

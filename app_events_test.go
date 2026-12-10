@@ -20,8 +20,12 @@ func TestNativeEventsKeepWindowAndOffsets(t *testing.T) {
 	a, b := new(Window), new(Window)
 	wa, wb := eventTestWindow{public: a}, eventTestWindow{public: b}
 	comp := eventFromUI(ui.CompositionEvent{Window: wa, Text: "한😀", Start: 3, End: 7}).(CompositionEvent)
-	if comp.Window != a || comp.Text != "한😀" || comp.Start != 3 || comp.End != 7 || comp.Done {
+	if comp.Window != a || comp.Text != "한😀" || comp.Start != 3 || comp.End != 7 || comp.Done || comp.Replacement != nil {
 		t.Fatalf("composition: %+v", comp)
+	}
+	compRepl := eventFromUI(ui.CompositionEvent{Window: wa, Text: "매", Start: 3, End: 3, HasReplacement: true, ReplacementStart: -3, ReplacementEnd: 0}).(CompositionEvent)
+	if compRepl.Replacement == nil || *compRepl.Replacement != (TextRange{Start: -3, End: 0}) {
+		t.Fatalf("composition with replacement: %+v", compRepl)
 	}
 	text := eventFromUI(ui.TextEvent{Window: wb, Text: "é", HasReplacement: true, ReplacementStart: -1, ReplacementEnd: 0}).(TextEvent)
 	if text.Window != b || text.Replacement == nil || *text.Replacement != (TextRange{Start: -1, End: 0}) {

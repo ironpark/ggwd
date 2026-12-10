@@ -16,10 +16,10 @@
 
 package glfw
 
-// SetQuitRequestCallback sets the callback run when the user asks the app to quit, as with
-// Command-Q or the Dock's Quit, before every window gets its close callback. It is how the
-// app tells a quit from a window's close button. This is a ggwd extension; GLFW has no such
-// callback, and only macOS reports it.
+// SetQuitRequestCallback sets the callback run when the user or OS asks the app to quit
+// (Command-Q or the Dock's Quit on macOS; WM_QUIT or WM_ENDSESSION on Windows), before
+// every window gets its close callback. It is how the app tells a quit from a window's
+// close button. This is a ggwd extension; GLFW has no such callback.
 func SetQuitRequestCallback(cbfun func()) (func(), error) {
 	if !_glfw.initialized {
 		return nil, NotInitialized

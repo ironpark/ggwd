@@ -60,6 +60,15 @@ func wlClearWindowIMERef(w *Window) {
 	ime.active = false
 	ime.focusedWindow = nil
 	wlResetIMEPending(ime)
+	wlClearIMESentCache(ime)
+}
+
+func wlClearIMESentCache(ime *wlIMEState) {
+	ime.hasSentContext = false
+	ime.sentBefore = ""
+	ime.sentAfter = ""
+	ime.hasSentRect = false
+	ime.sentRect = [4]int32{}
 }
 
 func wlResetIMEPending(ime *wlIMEState) {
@@ -216,10 +225,14 @@ func wlLogicalTextInputRect(w *Window) (x, y, width, height int32) {
 func wlIMESendRectAndContext(ime *wlIMEState, w *Window) {
 	lx, ly, lw, lh := wlLogicalTextInputRect(w)
 	zwpTextInputSetCursorRectReq(ime.textInput, lx, ly, lw, lh)
+	ime.sentRect = [4]int32{lx, ly, lw, lh}
+	ime.hasSentRect = true
 
 	surrounding, cursor := wlTrimSurroundingText(w.native.before, w.native.after, wlMaxSurroundingTextBytes)
 	zwpTextInputSetSurroundingTextReq(ime.textInput, surrounding, cursor, cursor)
 	zwpTextInputSetChangeCauseReq(ime.textInput, zwpTextInputChangeCauseOther)
+	ime.sentBefore, ime.sentAfter = w.native.before, w.native.after
+	ime.hasSentContext = true
 }
 
 func wlIMEEnableAndSync(w *Window) {
@@ -232,7 +245,22 @@ func wlIMEEnableAndSync(w *Window) {
 	wlIMESendRectAndContext(ime, w)
 	zwpTextInputCommitReq(ime.textInput)
 	ime.serial++
+	ime.minValidSerial = ime.serial
 	ime.enabled = true
+}
+
+// wlSnapDeleteSurrounding clamps and snaps delete_surrounding_text byte lengths
+// to valid UTF-8 rune boundaries in before and after.
+func wlSnapDeleteSurrounding(before, after string, delBefore, delAfter int) (lo, hi int) {
+	lo = max(0, len(before)-max(0, delBefore))
+	for lo > 0 && lo < len(before) && !utf8.RuneStart(before[lo]) {
+		lo--
+	}
+	hi = min(len(after), max(0, delAfter))
+	for hi > 0 && hi < len(after) && !utf8.RuneStart(after[hi]) {
+		hi++
+	}
+	return lo, hi
 }
 
 // wlIMEApplyDone applies accumulated zwp_text_input_v3 pending events atomically in
@@ -259,7 +287,7 @@ func wlIMEApplyDone(ime *wlIMEState, serial uint32) (resync bool) {
 	wlResetIMEPending(ime)
 
 	w := ime.focusedWindow
-	if w == nil {
+	if w == nil || !ime.active || !ime.enabled || (ime.minValidSerial != 0 && serial < ime.minValidSerial) {
 		return false
 	}
 
@@ -273,14 +301,18 @@ func wlIMEApplyDone(ime *wlIMEState, serial uint32) (resync bool) {
 	// 2 & 3. Apply delete_surrounding_text and/or commit_string.
 	if hasDelete || hasCommit {
 		start, end := 0, 0
+		lo, hi := len(w.native.before), 0
+		hasEffectiveDelete := false
 		if hasDelete {
-			start = -delBefore
-			end = delAfter
+			lo, hi = wlSnapDeleteSurrounding(w.native.before, w.native.after, delBefore, delAfter)
+			start = -(len(w.native.before) - lo)
+			end = hi
+			hasEffectiveDelete = start != 0 || end != 0
 		}
 
-		if f := w.native.text; f != nil {
+		if f := w.native.text; f != nil && (hasEffectiveDelete || hasCommit) {
 			w.emit(func(pass bool) {
-				f(commit, start, end, hasDelete, pass)
+				f(commit, start, end, hasEffectiveDelete, pass)
 			})
 		} else if hasCommit {
 			for _, r := range commit {
@@ -293,14 +325,14 @@ func wlIMEApplyDone(ime *wlIMEState, serial uint32) (resync bool) {
 		}
 
 		// Keep surrounding-text cache synchronized with applied edits.
-		if hasDelete {
-			lo := max(0, len(w.native.before)-delBefore)
-			hi := min(len(w.native.after), delAfter)
+		if hasEffectiveDelete {
 			w.native.before = w.native.before[:lo] + commit
 			w.native.after = w.native.after[hi:]
 		} else {
 			w.native.before += commit
 		}
+		ime.sentBefore, ime.sentAfter = w.native.before, w.native.after
+		ime.hasSentContext = true
 	}
 
 	// 4. Apply new preedit_string.
@@ -356,6 +388,7 @@ func wlHandleTextInputEvent(proxy uintptr, opcode uint32, args []wlArg) {
 		ime.active = false
 		ime.focusedWindow = nil
 		wlResetIMEPending(ime)
+		wlClearIMESentCache(ime)
 
 	case zwpTextInputEventPreeditString:
 		if len(args) < 3 {
@@ -416,7 +449,9 @@ func (w *Window) wlSetTextInputEnabled(enabled bool) {
 		zwpTextInputDisableReq(ime.textInput)
 		zwpTextInputCommitReq(ime.textInput)
 		ime.serial++
+		ime.minValidSerial = ime.serial
 		ime.enabled = false
+		wlClearIMESentCache(ime)
 	}
 }
 
@@ -427,6 +462,11 @@ func (w *Window) wlSetTextInputRect() {
 	}
 
 	lx, ly, lw, lh := wlLogicalTextInputRect(w)
+	rect := [4]int32{lx, ly, lw, lh}
+	if ime.hasSentRect && ime.sentRect == rect {
+		return
+	}
+	ime.sentRect, ime.hasSentRect = rect, true
 	zwpTextInputSetCursorRectReq(ime.textInput, lx, ly, lw, lh)
 	zwpTextInputCommitReq(ime.textInput)
 	ime.serial++
@@ -437,6 +477,11 @@ func (w *Window) wlSetTextInputContext() {
 	if ime.textInput == 0 || !ime.active || !ime.enabled || ime.focusedWindow != w {
 		return
 	}
+	if ime.hasSentContext && ime.sentBefore == w.native.before && ime.sentAfter == w.native.after {
+		return
+	}
+	ime.sentBefore, ime.sentAfter = w.native.before, w.native.after
+	ime.hasSentContext = true
 
 	surrounding, cursor := wlTrimSurroundingText(w.native.before, w.native.after, wlMaxSurroundingTextBytes)
 	zwpTextInputSetSurroundingTextReq(ime.textInput, surrounding, cursor, cursor)
@@ -459,9 +504,11 @@ func wlResetInputContext(w *Window) {
 	}
 
 	wlResetIMEPending(ime)
+	wlClearIMESentCache(ime)
 	zwpTextInputDisableReq(ime.textInput)
 	zwpTextInputCommitReq(ime.textInput)
 	ime.serial++
+	ime.minValidSerial = ime.serial
 	ime.enabled = false
 
 	if w.textInputActive() {
@@ -481,7 +528,9 @@ func wlOnWindowFocusChanged(w *Window, focused bool) {
 			zwpTextInputDisableReq(ime.textInput)
 			zwpTextInputCommitReq(ime.textInput)
 			ime.serial++
+			ime.minValidSerial = ime.serial
 			ime.enabled = false
+			wlClearIMESentCache(ime)
 		}
 		return
 	}

@@ -25,7 +25,7 @@ import (
 )
 
 // Version is the version of the protocol the package doc describes.
-const Version = 6
+const Version = 7
 
 // EnvSocket is the environment variable that names the viewer's socket. An app built with the
 // ggwd_remote tag runs remotely when it is set.
@@ -349,12 +349,14 @@ type Input struct {
 	Phase   int
 	Text    string
 	// Start and End are a composition's selection, in bytes of Text, and Done ends it. For a Text,
-	// with HasReplacement, they are the bytes of the text before it replaces, and Passthrough
-	// reports that an input method passed the key on.
-	Start, End     int
-	Done           bool
-	HasReplacement bool
-	Passthrough    bool
+	// with HasReplacement, Start and End are the bytes around the caret it replaces (or ReplStart and
+	// ReplEnd for a Composition with HasReplacement), and Passthrough reports that an input method
+	// passed the key on.
+	Start, End         int
+	ReplStart, ReplEnd int
+	Done               bool
+	HasReplacement     bool
+	Passthrough        bool
 	// Paths are the files of a drag or a drop, absolute paths on the machine both sides run on.
 	Paths []string
 }
@@ -921,6 +923,8 @@ func (m *Input) encode(w *writer) {
 	w.str(m.Text)
 	w.i32(m.Start)
 	w.i32(m.End)
+	w.i32(m.ReplStart)
+	w.i32(m.ReplEnd)
 	w.bool(m.Done)
 	w.bool(m.HasReplacement)
 	w.bool(m.Passthrough)
@@ -941,6 +945,7 @@ func (m *Input) decode(r *reader) {
 	m.Phase = r.i32()
 	m.Text = r.str()
 	m.Start, m.End = r.i32(), r.i32()
+	m.ReplStart, m.ReplEnd = r.i32(), r.i32()
 	m.Done, m.HasReplacement, m.Passthrough = r.bool(), r.bool(), r.bool()
 	if n := r.count(4); n > 0 {
 		m.Paths = make([]string, n)

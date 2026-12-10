@@ -27,6 +27,8 @@ func (w *Window) platformSetTextInputEnabled(enabled bool) {
 		immAssociateContext.Call(hwnd, 0, 0x10) // IACE_DEFAULT
 		w.platformSetTextInputRect()
 	} else {
+		w.native.discardingIME = true
+		defer func() { w.native.discardingIME = false }()
 		if ctx, _, _ := immGetContext.Call(hwnd); ctx != 0 {
 			immNotify.Call(ctx, 0x15, 4, 0) // NI_COMPOSITIONSTR, CPS_CANCEL
 			immReleaseContext.Call(hwnd, ctx)
@@ -80,6 +82,12 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 	if msg == 0x003d && w.native.getObject != nil {
 		return w.native.getObject(wp, lp)
 	} // WM_GETOBJECT
+	if w.native.discardingIME {
+		switch msg {
+		case 0x010d, 0x010e, 0x010f, 0x0286: // WM_IME_STARTCOMPOSITION, ENDCOMPOSITION, COMPOSITION, CHAR
+			return 0, true
+		}
+	}
 	if w.native.composition == nil || !w.native.textEnabled {
 		return 0, false
 	}
@@ -102,14 +110,16 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 		if lp&0x800 != 0 { // GCS_RESULTSTR
 			text := immString(ctx, 0x800)
 			w.inputComposition("", 0, 0, true)
-			if w.native.text != nil {
-				w.native.text(text, 0, 0, false, false)
-			} else {
-				for _, r := range text {
-					w.inputChar(r, getKeyMods(), true)
+			if text != "" {
+				if w.native.text != nil {
+					w.native.text(text, 0, 0, false, false)
+				} else {
+					for _, r := range text {
+						w.inputChar(r, getKeyMods(), true)
+					}
 				}
+				w.native.before += text
 			}
-			w.native.before += text
 		}
 		if lp&(0x8|0x80|0x10) != 0 { // GCS_COMPSTR | GCS_CURSORPOS | GCS_COMPATTR
 			text := immString(ctx, 8)

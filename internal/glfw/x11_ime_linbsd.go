@@ -119,6 +119,39 @@ func (w *Window) inputText(text string, plain bool) {
 	w.platform.textInputCallback(w, string(filtered))
 }
 
+// emitXIMText delivers a string committed by Xutf8LookupString across both the
+// native TextEvent callback (or per-rune character fallback) and exp/textinput,
+// dropping it everywhere if it matches a composition discarded by ResetInputContext.
+func (w *Window) emitXIMText(text string, mods ModifierKey, plain bool) {
+	if w.consumeDiscardedText(text) {
+		return
+	}
+	if w.native.composing {
+		w.clearPreedit()
+		w.inputComposition("", 0, 0, true)
+	}
+	filtered := make([]rune, 0, len(text))
+	for _, r := range text {
+		if isTextCodepoint(r) {
+			filtered = append(filtered, r)
+		}
+	}
+	clean := string(filtered)
+	if w.native.textEnabled && w.native.text != nil {
+		if plain && clean != "" {
+			w.native.text(clean, 0, 0, false, false)
+			w.native.before += clean
+		}
+	} else {
+		for _, r := range text {
+			w.inputChar(r, mods, plain)
+		}
+	}
+	if plain && clean != "" && w.platform.textInputCallback != nil {
+		w.platform.textInputCallback(w, clean)
+	}
+}
+
 // The XIM callbacks registered for the on-the-spot input style. The nested
 // list handed to XCreateIC refers to the names and the values, so both live at
 // package level to stay valid for as long as the input contexts do. They are

@@ -15,7 +15,7 @@ func TestPreeditIsTheWindowsComposition(t *testing.T) {
 		done       bool
 	}
 	var got []comp
-	w.SetCompositionCallback(func(text string, start, end int, done bool) {
+	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool) {
 		got = append(got, comp{text, start, end, done})
 	})
 	w.inputPreedit() // nothing composed: no composition to end
@@ -42,5 +42,44 @@ func TestTextInputIsActiveWhileEnabled(t *testing.T) {
 	w.platform.textInputActiveCallback = func(*Window) bool { return true }
 	if !w.textInputActive() {
 		t.Fatal("the callback does not decide")
+	}
+}
+
+func TestX11EmitXIMTextDropsDiscardedAndDeliversAtomically(t *testing.T) {
+	w := &Window{native: newNativeWindowState()}
+	var nativeTexts []string
+	var charRunes []rune
+	w.SetTextCallback(func(text string, _, _ int, _, _ bool) {
+		nativeTexts = append(nativeTexts, text)
+	})
+	w.callbacks.character = func(_ *Window, char rune) {
+		charRunes = append(charRunes, char)
+	}
+
+	// 1. Discarded composition from ResetInputContext must be dropped on the native path too.
+	w.platform.discardedText = "한"
+	w.emitXIMText("한", 0, true)
+	if len(nativeTexts) != 0 || len(charRunes) != 0 {
+		t.Fatalf("discarded text leaked: native=%v chars=%v", nativeTexts, charRunes)
+	}
+
+	// 2. Multi-rune commit delivers atomically via native.text without firing character per rune.
+	w.native.composing = true
+	w.platform.preeditText = []rune("안")
+	w.emitXIMText("안녕", 0, true)
+	if len(nativeTexts) != 1 || nativeTexts[0] != "안녕" {
+		t.Fatalf("nativeTexts = %v, want [안녕]", nativeTexts)
+	}
+	if len(charRunes) != 0 {
+		t.Fatalf("charRunes = %v, want empty when native.text is active", charRunes)
+	}
+	if w.native.composing {
+		t.Fatal("composing remained true after commit")
+	}
+
+	// 3. Super chord (plain=false) suppresses text emission.
+	w.emitXIMText("a", ModSuper, false)
+	if len(nativeTexts) != 1 {
+		t.Fatalf("Super chord emitted text: %v", nativeTexts)
 	}
 }

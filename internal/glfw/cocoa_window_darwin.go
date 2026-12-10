@@ -790,29 +790,27 @@ func registerGLFWClasses() error {
 				Cmd: sel_selectedRange,
 				Fn: func(self objc.ID, _ objc.SEL) nsRange {
 					if w := getGoWindow(self); w != nil && w.native.textEnabled {
-						return nsRange{Location: uintptr(utf16Length(w.native.before) + w.native.selectionStart), Length: uintptr(w.native.selectionEnd - w.native.selectionStart)}
+						prefix := utf16Length(w.native.before)
+						if w.platform.markedText != 0 {
+							if markLen := int(cocoa.Send[uintptr](w.platform.markedText, sel_length)); markLen > 0 {
+								start := min(max(w.native.selectionStart, 0), markLen)
+								end := min(max(w.native.selectionEnd, start), markLen)
+								return nsRange{Location: uintptr(prefix + start), Length: uintptr(end - start)}
+							}
+						}
+						return nsRange{Location: uintptr(prefix), Length: 0}
 					}
 					return nsRange{Location: uintptr(math.MaxInt), Length: 0} // NSNotFound
 				},
 			},
 			{
 				Cmd: sel_setMarkedText_selectedRange_replacementRange,
-				Fn: func(self objc.ID, _ objc.SEL, str objc.ID, selected nsRange, _ nsRange) {
+				Fn: func(self objc.ID, _ objc.SEL, str objc.ID, selected nsRange, replacement nsRange) {
 					window := getGoWindow(self)
 					if window == nil {
 						return
 					}
-					if window.platform.markedText != 0 {
-						window.platform.markedText.Send(sel_release)
-					}
-					if str.Send(sel_isKindOfClass, objc.ID(class_NSAttributedString)) != 0 {
-						window.platform.markedText = objc.ID(class_NSMutableAttributedString).Send(sel_alloc).Send(sel_initWithAttributedString, str)
-					} else {
-						window.platform.markedText = objc.ID(class_NSMutableAttributedString).Send(sel_alloc).Send(sel_initWithString, str)
-					}
-					text := (cocoa.NSString{ID: window.platform.markedText.Send(sel_string)}).String()
-					window.inputComposition(text, utf16ByteOffset(text, int(selected.Location)), utf16ByteOffset(text, int(selected.Location+selected.Length)), false)
-					window.native.selectionStart, window.native.selectionEnd = int(selected.Location), int(selected.Location+selected.Length)
+					window.setNativeMarkedText(str, selected, replacement)
 				},
 			},
 			{
@@ -823,11 +821,10 @@ func registerGLFWClasses() error {
 						return
 					}
 					if window.platform.markedText != 0 {
-						ms := window.platform.markedText.Send(sel_mutableString)
-						emptyStr := cocoa.NSString_alloc().InitWithUTF8String("")
-						ms.Send(sel_setString, emptyStr.ID)
-						emptyStr.ID.Send(sel_release)
+						window.platform.markedText.Send(sel_release)
+						window.platform.markedText = 0
 					}
+					window.native.selectionStart, window.native.selectionEnd = 0, 0
 					if window.native.composing {
 						window.inputComposition("", 0, 0, true)
 					}

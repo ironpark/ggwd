@@ -75,7 +75,11 @@ func Input(ev ggwd.Event) (remote.Input, bool) {
 		}
 		return in, true
 	case ggwd.CompositionEvent:
-		return remote.Input{Kind: remote.InputComposition, Text: ev.Text, Start: ev.Start, End: ev.End, Done: ev.Done}, true
+		in := remote.Input{Kind: remote.InputComposition, Text: ev.Text, Start: ev.Start, End: ev.End, Done: ev.Done}
+		if r := ev.Replacement; r != nil {
+			in.HasReplacement, in.ReplStart, in.ReplEnd = true, r.Start, r.End
+		}
+		return in, true
 	case ggwd.DragEvent:
 		return remote.Input{Kind: remote.InputDrag, Phase: int(ev.Phase), X: ev.X, Y: ev.Y, Paths: Paths(ev.Files)}, true
 	case ggwd.DropEvent:

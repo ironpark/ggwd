@@ -282,10 +282,12 @@ type TextEvent struct {
 }
 
 type CompositionEvent struct {
-	Window     AppWindow
-	Text       string
-	Start, End int
-	Done       bool
+	Window                           AppWindow
+	Text                             string
+	Start, End                       int
+	ReplacementStart, ReplacementEnd int
+	HasReplacement                   bool
+	Done                             bool
 }
 
 type DragEvent struct {

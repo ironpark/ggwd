@@ -56,9 +56,9 @@ type SystemColorModeEvent struct {
 // not report it.
 type MonitorEvent struct{}
 
-// QuitEvent reports that the user asked the app to quit, as with Command-Q or the Dock's Quit.
-// Every window's CloseEvent follows it, so a handler tells a quit from a window's close button
-// by it. It is for no window, and only macOS reports it.
+// QuitEvent reports that the user or OS asked the app to quit, as with Command-Q or the Dock's
+// Quit on macOS, or WM_QUIT / WM_ENDSESSION on Windows. Every window's CloseEvent follows it, so
+// a handler tells a quit from a window's close button by it. It is for no window.
 type QuitEvent struct{}
 
 // ReopenEvent reports that the user opened the running app again, as by clicking its Dock icon:
@@ -177,14 +177,17 @@ type TextRange struct {
 	Start, End int
 }
 
-// CompositionEvent reports IME marked text on macOS, Windows and X11. Start and End
+// CompositionEvent reports IME marked text on macOS, Windows, X11 and Wayland. Start and End
 // are UTF-8 byte offsets within Text. Done ends the composition and Text is empty;
 // committed characters arrive separately as TextEvent.
 type CompositionEvent struct {
 	Window     *Window
 	Text       string
 	Start, End int
-	Done       bool
+	// Replacement is the surrounding text around the caret that this composition replaces
+	// (for example reconversion or setMarkedText with a replacementRange), and nil otherwise.
+	Replacement *TextRange
+	Done        bool
 }
 
 // DragPhase identifies a stage of a file drag before or after the drop.

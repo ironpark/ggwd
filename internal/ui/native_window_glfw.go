@@ -116,8 +116,9 @@ func (u *glfwBackend) registerNativeCallbacks() error {
 		u.ui.pushEvent(TextEvent{Window: aw, Text: text, ReplacementStart: start, ReplacementEnd: end, HasReplacement: replacement, Passthrough: passthrough})
 		aw.RequestFrame()
 	})
-	u.window.SetCompositionCallback(func(text string, start, end int, done bool) {
-		u.ui.pushEvent(CompositionEvent{Window: aw, Text: text, Start: start, End: end, Done: done})
+	u.window.SetCompositionCallback(func(text string, start, end, replStart, replEnd int, replacement, done bool) {
+		u.ui.pushEvent(CompositionEvent{Window: aw, Text: text, Start: start, End: end,
+			ReplacementStart: replStart, ReplacementEnd: replEnd, HasReplacement: replacement, Done: done})
 		// Posting an empty event also wakes a native wait that is servicing a
 		// synchronous callback (notably OLE) without returning a queued message.
 		aw.RequestFrame()

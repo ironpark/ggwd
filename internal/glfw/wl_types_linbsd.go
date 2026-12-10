@@ -128,6 +128,12 @@ type wlIMEState struct {
 	pendingDelBefore  uint32
 	pendingDelAfter   uint32
 	hasPendingDelete  bool
+	minValidSerial    uint32
+	hasSentContext    bool
+	sentBefore        string
+	sentAfter         string
+	hasSentRect       bool
+	sentRect          [4]int32
 }
 
 // wlCompletedDrop carries the asynchronously read payload of a Wayland DnD drop

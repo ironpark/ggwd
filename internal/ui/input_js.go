@@ -131,7 +131,7 @@ func (u *UserInterface) pushInputEvent(e js.Value) {
 				u.pushEvent(KeyEvent{Window: aw, Key: k, Pressed: pressed, Repeat: repeat, Modifiers: eventModifiers(e)})
 			}
 		}
-		if pressed {
+		if pressed && !e.Get("ctrlKey").Bool() && !e.Get("metaKey").Bool() && !u.isTextInputFocused() {
 			if str := e.Get("key").String(); isKeyString(str) {
 				u.pushEvent(TextEvent{Window: aw, Text: str})
 			}

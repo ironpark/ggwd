@@ -50,6 +50,11 @@ var renamedFields = map[string]map[string]string{
 		"ReplacementStart": "Replacement",
 		"ReplacementEnd":   "Replacement",
 	},
+	"CompositionEvent": {
+		"HasReplacement":   "Replacement",
+		"ReplacementStart": "Replacement",
+		"ReplacementEnd":   "Replacement",
+	},
 }
 
 // eventFields returns the exported fields of the types in the given files that have an isEvent

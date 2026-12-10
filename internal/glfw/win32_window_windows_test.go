@@ -185,3 +185,63 @@ func TestLogicalPageHeight(t *testing.T) {
 		t.Fatalf("WHEEL_PAGESCROLL mismatch: 1x=(%v, %v), 2x=(%v, %v); want line=700", lines1x, line1x, lines2x, line2x)
 	}
 }
+
+func TestDiscardingIMESwallowsTeardownMessages(t *testing.T) {
+	w := &Window{native: newNativeWindowState()}
+	w.native.textEnabled = false
+	w.native.discardingIME = true
+
+	for _, msg := range []uint32{0x010d, 0x010e, 0x010f, 0x0286} {
+		if _, handled := w.handleNativeMessage(msg, 0, 0x800); !handled {
+			t.Fatalf("msg %#x was not swallowed during discardingIME teardown", msg)
+		}
+	}
+}
+
+func TestWin32QuitAndEndSessionEmitQuitBeforeClose(t *testing.T) {
+	oldWindows := _glfw.windows
+	oldQuit := _glfw.callbacks.quitRequest
+	oldSent := _glfw.platformWindow.endSessionQuitSent
+	defer func() {
+		_glfw.windows = oldWindows
+		_glfw.callbacks.quitRequest = oldQuit
+		_glfw.platformWindow.endSessionQuitSent = oldSent
+	}()
+
+	var events []string
+	w1 := &Window{}
+	w2 := &Window{}
+	w1.callbacks.close = func(*Window) { events = append(events, "close:1") }
+	w2.callbacks.close = func(*Window) { events = append(events, "close:2") }
+	_glfw.windows = []*Window{w1, w2}
+	_glfw.callbacks.quitRequest = func() { events = append(events, "quit") }
+	_glfw.platformWindow.endSessionQuitSent = false
+
+	// 1. WM_QUIT helper emits QuitEvent strictly before every window's CloseEvent.
+	requestWin32AppQuit()
+	if len(events) != 3 || events[0] != "quit" || events[1] != "close:1" || events[2] != "close:2" {
+		t.Fatalf("requestWin32AppQuit events = %v, want [quit close:1 close:2]", events)
+	}
+
+	// 2. WM_ENDSESSION(wParam=0) does nothing (cancelled shutdown).
+	events = nil
+	handleWin32EndSession(false)
+	if len(events) != 0 {
+		t.Fatalf("WM_ENDSESSION(false) emitted events = %v, want none", events)
+	}
+
+	// 3. WM_ENDSESSION(wParam=1) across multiple top-level windows emits QuitEvent + CloseEvents once.
+	handleWin32EndSession(true)
+	handleWin32EndSession(true)
+	if len(events) != 3 || events[0] != "quit" || events[1] != "close:1" || events[2] != "close:2" {
+		t.Fatalf("WM_ENDSESSION(true) x2 events = %v, want [quit close:1 close:2]", events)
+	}
+
+	// 4. Subsequent cancellation resets the deduplication flag.
+	events = nil
+	handleWin32EndSession(false)
+	handleWin32EndSession(true)
+	if len(events) != 3 || events[0] != "quit" {
+		t.Fatalf("after reset WM_ENDSESSION(true) events = %v, want [quit close:1 close:2]", events)
+	}
+}

@@ -33,12 +33,13 @@ type nativeWindowState struct {
 	text                         func(text string, start, end int, replacement, passthrough bool)
 	before, after                string
 	drag                         func(phase int, x, y float64, paths []string)
-	composition                  func(text string, start, end int, done bool)
+	composition                  func(text string, start, end, replStart, replEnd int, replacement, done bool)
 	getObject                    func(wparam, lparam uintptr) (uintptr, bool)
 	accessibilityChildren        func() uintptr
 	accessibilityHitTest         func(x, y float64) uintptr
 	accessibilityView            uintptr
 	textEnabled                  bool // true from creation; see newNativeWindowState
+	discardingIME                bool // true while tearing down platform IME state on disable
 	textRect                     [4]float64
 	selectionStart, selectionEnd int // the marked selection, in the platform's units
 	composing                    bool
@@ -68,14 +69,18 @@ func (w *Window) SetDragCallback(f func(phase int, x, y float64, paths []string)
 	return w.platformEnableDrag()
 }
 
-func (w *Window) SetCompositionCallback(f func(text string, start, end int, done bool)) {
+func (w *Window) SetCompositionCallback(f func(text string, start, end, replStart, replEnd int, replacement, done bool)) {
 	w.native.composition = f
 }
 
 func (w *Window) inputComposition(text string, start, end int, done bool) {
+	w.inputCompositionReplace(text, start, end, 0, 0, false, done)
+}
+
+func (w *Window) inputCompositionReplace(text string, start, end, replStart, replEnd int, replacement, done bool) {
 	w.native.composing = !done && text != ""
 	if f := w.native.composition; f != nil {
-		w.emit(func(bool) { f(text, start, end, done) })
+		w.emit(func(bool) { f(text, start, end, replStart, replEnd, replacement, done) })
 	}
 }
 
@@ -146,6 +151,9 @@ func utf16ByteOffset(text string, offset int) int {
 
 func (w *Window) SetTextInputContext(before, after string) {
 	w.native.before, w.native.after = before, after
+	if !w.native.composing {
+		w.native.selectionStart, w.native.selectionEnd = 0, 0
+	}
 	w.platformSetTextInputContext()
 }
 func (w *Window) SetTextCallback(f func(string, int, int, bool, bool)) { w.native.text = f }

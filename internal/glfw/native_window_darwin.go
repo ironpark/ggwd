@@ -173,6 +173,117 @@ func (w *Window) platformAccessibilityView() uintptr {
 	return uintptr(v)
 }
 
+func (w *Window) markedString() string {
+	if w.platform.markedText == 0 {
+		return ""
+	}
+	return (cocoa.NSString{ID: w.platform.markedText.Send(sel_string)}).String()
+}
+
+// nativeReplacementOffsets converts an NSTextInputClient UTF-16 replacementRange
+// against (before + marked + after) into UTF-8 byte offsets relative to the caret.
+func nativeReplacementOffsets(before, marked, after string, replacement nsRange) (start, end int, replace bool) {
+	if replacement.Location >= uintptr(^uint(0)>>1) {
+		return 0, 0, false
+	}
+	prefix := utf16Length(before)
+	mark := utf16Length(marked)
+	offset := func(pos int) int {
+		if pos <= prefix {
+			return utf16ByteOffset(before, pos) - len(before)
+		}
+		if pos >= prefix+mark {
+			return utf16ByteOffset(after, pos-prefix-mark)
+		}
+		return 0
+	}
+	start = offset(int(replacement.Location))
+	end = offset(int(replacement.Location + replacement.Length))
+	if end < start {
+		end = start
+	}
+	return start, end, true
+}
+
+func (w *Window) setNativeMarkedText(str objc.ID, selected, replacement nsRange) {
+	rawID := str
+	isAttributed := str != 0 && str.Send(sel_isKindOfClass, objc.ID(class_NSAttributedString)) != 0
+	if isAttributed {
+		rawID = str.Send(sel_string)
+	}
+	var text string
+	if rawID != 0 {
+		text = (cocoa.NSString{ID: rawID}).String()
+	}
+
+	before, after := w.native.before, w.native.after
+	oldMarked := w.markedString()
+	wasComposing := w.native.composing
+
+	selStartUTF16 := int(selected.Location)
+	selEndUTF16 := int(selected.Location + selected.Length)
+	spliced := false
+	replStart, replEnd, hasRepl := 0, 0, false
+
+	if replacement.Location < uintptr(^uint(0)>>1) {
+		prefix := utf16Length(before)
+		mark := utf16Length(oldMarked)
+		rStart := max(0, int(replacement.Location))
+		rEnd := max(rStart, int(replacement.Location+replacement.Length))
+		if mark > 0 && rStart >= prefix && rEnd <= prefix+mark {
+			relStart, relEnd := rStart-prefix, rEnd-prefix
+			if relStart > 0 || relEnd < mark {
+				units := utf16.Encode([]rune(oldMarked))
+				text = string(utf16.Decode(units[:relStart])) + text + string(utf16.Decode(units[relEnd:]))
+				selStartUTF16 += relStart
+				selEndUTF16 += relStart
+				spliced = true
+			}
+		} else {
+			s, e, _ := nativeReplacementOffsets(before, oldMarked, after, replacement)
+			if s != 0 || e != 0 {
+				replStart, replEnd, hasRepl = s, e, true
+				combined := before + after
+				lo := max(0, min(len(combined), len(before)+replStart))
+				hi := max(lo, min(len(combined), len(before)+replEnd))
+				w.native.before, w.native.after = combined[:lo], combined[hi:]
+			}
+		}
+	}
+
+	if w.platform.markedText != 0 {
+		w.platform.markedText.Send(sel_release)
+		w.platform.markedText = 0
+	}
+
+	if text == "" {
+		w.native.selectionStart, w.native.selectionEnd = 0, 0
+		if wasComposing || hasRepl {
+			w.inputCompositionReplace("", 0, 0, replStart, replEnd, hasRepl, wasComposing)
+		}
+		return
+	}
+
+	if isAttributed && !spliced {
+		w.platform.markedText = objc.ID(class_NSMutableAttributedString).Send(sel_alloc).Send(sel_initWithAttributedString, str)
+	} else {
+		ns := cocoa.NSString_alloc().InitWithUTF8String(text)
+		w.platform.markedText = objc.ID(class_NSMutableAttributedString).Send(sel_alloc).Send(sel_initWithString, ns.ID)
+		ns.ID.Send(sel_release)
+	}
+
+	markLen := utf16Length(text)
+	selStartUTF16 = min(max(selStartUTF16, 0), markLen)
+	selEndUTF16 = min(max(selEndUTF16, selStartUTF16), markLen)
+	w.native.selectionStart, w.native.selectionEnd = selStartUTF16, selEndUTF16
+	w.inputCompositionReplace(
+		text,
+		utf16ByteOffset(text, selStartUTF16),
+		utf16ByteOffset(text, selEndUTF16),
+		replStart, replEnd, hasRepl, false,
+	)
+}
+
 func (w *Window) insertNativeText(text string, replacement nsRange) {
 	// Control characters and function-key private-use characters remain KeyEvents.
 	for _, r := range text {
@@ -181,26 +292,8 @@ func (w *Window) insertNativeText(text string, replacement nsRange) {
 		}
 	}
 	before, after := w.native.before, w.native.after
-	marked := ""
-	if w.platform.markedText != 0 {
-		marked = (cocoa.NSString{ID: w.platform.markedText.Send(sel_string)}).String()
-	}
-	start, end, replace := 0, 0, replacement.Location < uintptr(^uint(0)>>1)
-	if replace {
-		prefix := utf16Length(before)
-		mark := utf16Length(marked)
-		offset := func(pos int) int {
-			if pos <= prefix {
-				return utf16ByteOffset(before, pos) - len(before)
-			}
-			if pos >= prefix+mark {
-				return utf16ByteOffset(after, pos-prefix-mark)
-			}
-			return 0
-		}
-		start = offset(int(replacement.Location))
-		end = offset(int(replacement.Location + replacement.Length))
-	}
+	marked := w.markedString()
+	start, end, replace := nativeReplacementOffsets(before, marked, after, replacement)
 	w.platform.view.Send(sel_unmarkText)
 	f := w.native.text
 	w.emit(func(pass bool) { f(text, start, end, replace, pass) })
@@ -219,10 +312,7 @@ func (w *Window) insertNativeText(text string, replacement nsRange) {
 // context the field gave and the marked text between, that a UTF-16 range
 // covers, clamped to it, and the range it does cover.
 func (w *Window) textInRange(location, length int) (string, nsRange, bool) {
-	marked := ""
-	if w.platform.markedText != 0 {
-		marked = (cocoa.NSString{ID: w.platform.markedText.Send(sel_string)}).String()
-	}
+	marked := w.markedString()
 	units := utf16.Encode([]rune(w.native.before + marked + w.native.after))
 	if location < 0 || location > len(units) {
 		return "", nsRange{}, false

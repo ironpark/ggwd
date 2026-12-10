@@ -1631,7 +1631,7 @@ func wlEmitKeyText(w *Window, xkbKeycode uint32) {
 		return
 	}
 
-	plain := seat.xkbMods&(ModControl|ModAlt) == 0
+	plain := seat.xkbMods&(ModControl|ModAlt|ModSuper) == 0
 
 	if seat.xkbComposeState != 0 && xkbStateKeyGetOneSym != nil {
 		sym := xkbStateKeyGetOneSym(seat.xkbState, xkbKeycode)

@@ -402,6 +402,15 @@ func (t *textInputImpl) setSurroundingTextToTextarea(textBeforeCaret, textAfterC
 	t.sender.reset(value)
 }
 
+func (t *textInputImpl) rebaseContext(before, after string) {
+	if !t.textareaElement.Truthy() || t.composing {
+		return
+	}
+	if document.Get("activeElement").Equal(t.textareaElement) {
+		t.setSurroundingTextToTextarea(before, after)
+	}
+}
+
 func (t *textInputImpl) trySend(kind commitKind) {
 
 	if t.imeDiscard == imeDiscarding {

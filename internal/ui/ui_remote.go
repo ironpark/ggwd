@@ -1529,7 +1529,8 @@ func inputEvent(w AppWindow, in *remote.Input) Event {
 		return TextEvent{Window: w, Text: in.Text, ReplacementStart: in.Start, ReplacementEnd: in.End,
 			HasReplacement: in.HasReplacement, Passthrough: in.Passthrough}
 	case remote.InputComposition:
-		return CompositionEvent{Window: w, Text: in.Text, Start: in.Start, End: in.End, Done: in.Done}
+		return CompositionEvent{Window: w, Text: in.Text, Start: in.Start, End: in.End,
+			ReplacementStart: in.ReplStart, ReplacementEnd: in.ReplEnd, HasReplacement: in.HasReplacement, Done: in.Done}
 	case remote.InputDrag:
 		var files fs.FS
 		if len(in.Paths) > 0 {
