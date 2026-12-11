@@ -263,6 +263,9 @@ func registerGLFWClasses() error {
 					xpos := int(contentRect.Origin.X)
 					ypos := int(transformYNS(float32(contentRect.Origin.Y + contentRect.Size.Height - 1)))
 					window.inputWindowPos(xpos, ypos)
+					if window.native.textEnabled && window.platform.view != 0 {
+						window.platformSetTextInputRect()
+					}
 				},
 			},
 			{
@@ -302,6 +305,7 @@ func registerGLFWClasses() error {
 						_ = window.centerCursorInContentArea()
 					}
 					window.inputWindowFocus(true)
+					refreshIMEInputSource()
 					_ = updateCursorMode(window)
 					window.placeTrafficLights()
 				},
@@ -673,6 +677,9 @@ func registerGLFWClasses() error {
 						window.platform.fbWidth = int(fbRect.Size.Width)
 						window.platform.fbHeight = int(fbRect.Size.Height)
 						window.inputFramebufferSize(int(fbRect.Size.Width), int(fbRect.Size.Height))
+					}
+					if window.native.textEnabled && window.platform.view != 0 {
+						window.platformSetTextInputRect()
 					}
 				},
 			},

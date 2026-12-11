@@ -295,7 +295,7 @@ func TestWin32CharMessageConsumedAndResetGuards(t *testing.T) {
 	w.SetTextInputOrdered(true)
 	var comps []uint64
 	var doneCount int
-	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, seq uint64) {
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ string, seq uint64) {
 		comps = append(comps, seq)
 		if done && text == "" {
 			doneCount++

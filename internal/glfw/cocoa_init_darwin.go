@@ -6,6 +6,7 @@ package glfw
 
 import (
 	"fmt"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -402,7 +403,71 @@ func initializeTIS() error {
 	}
 	_glfw.platformWindow.tis.kPropertyUnicodeKeyLayoutData = *(*uintptr)(unsafe.Pointer(dataPtr))
 
+	// Load TISCopyCurrentKeyboardInputSource and IME input-mode properties separately
+	// from the physical keyboard layout cache above.
+	fnCur := cfString("TISCopyCurrentKeyboardInputSource")
+	defer cfRelease(fnCur)
+	if ptrCur := cfBundleGetFunctionPointerForName(bundle, fnCur); ptrCur != 0 {
+		_glfw.platformWindow.tis.CopyCurrentKeyboardInputSource = func() uintptr {
+			r, _, _ := purego.SyscallN(ptrCur)
+			return r
+		}
+	}
+	_glfw.platformWindow.tis.kPropertyInputSourceType = loadTISStringConstant(bundle, "kTISPropertyInputSourceType")
+	_glfw.platformWindow.tis.kPropertyInputSourceIsASCIICapable = loadTISStringConstant(bundle, "kTISPropertyInputSourceIsASCIICapable")
+	_glfw.platformWindow.tis.kTypeKeyboardInputMode = loadTISStringConstant(bundle, "kTISTypeKeyboardInputMode")
+
 	return nil
+}
+
+func loadTISStringConstant(bundle uintptr, name string) uintptr {
+	s := cfString(name)
+	defer cfRelease(s)
+	ptr := cfBundleGetDataPointerForName(bundle, s)
+	if ptr == 0 {
+		return 0
+	}
+	return *(*uintptr)(unsafe.Pointer(ptr))
+}
+
+var darwinIMEInputSource atomic.Bool
+
+func platformIMEInputSource() bool {
+	return darwinIMEInputSource.Load()
+}
+
+func classifyTISInputSource(isInputMode bool, asciiCapableRef uintptr, boolVal func(uintptr) bool) bool {
+	if !isInputMode {
+		return false
+	}
+	if asciiCapableRef != 0 && boolVal != nil && boolVal(asciiCapableRef) {
+		return false
+	}
+	return true
+}
+
+func queryCurrentIMEInputSource() bool {
+	tis := &_glfw.platformWindow.tis
+	if tis.CopyCurrentKeyboardInputSource == nil || tis.GetInputSourceProperty == nil ||
+		tis.kPropertyInputSourceType == 0 || tis.kPropertyInputSourceIsASCIICapable == 0 || tis.kTypeKeyboardInputMode == 0 {
+		return false
+	}
+	src := tis.CopyCurrentKeyboardInputSource()
+	if src == 0 {
+		return false
+	}
+	defer cfRelease(src)
+
+	srcType := tis.GetInputSourceProperty(src, tis.kPropertyInputSourceType)
+	if srcType == 0 || !cfEqual(srcType, tis.kTypeKeyboardInputMode) {
+		return false
+	}
+	asciiCapable := tis.GetInputSourceProperty(src, tis.kPropertyInputSourceIsASCIICapable)
+	return classifyTISInputSource(true, asciiCapable, cfBooleanGetValue)
+}
+
+func refreshIMEInputSource() {
+	darwinIMEInputSource.Store(queryCurrentIMEInputSource())
 }
 
 // GLFWHelper and GLFWApplicationDelegate class references.
@@ -428,6 +493,7 @@ func platformInit() error {
 				Cmd: sel_selectedKeyboardInputSourceChanged,
 				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
 					_ = updateUnicodeDataNS()
+					refreshIMEInputSource()
 				},
 			},
 		},
@@ -527,6 +593,12 @@ func platformInit() error {
 					}
 				},
 			},
+			{
+				Cmd: objc.RegisterName("applicationDidBecomeActive:"),
+				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+					refreshIMEInputSource()
+				},
+			},
 		},
 	)
 	if err != nil {
@@ -589,10 +661,11 @@ func platformInit() error {
 	// Build key code translation tables.
 	createKeyTables()
 
-	// Cache the current keyboard layout unicode data.
+	// Cache the current keyboard layout unicode data and active IME input source state.
 	if err := updateUnicodeDataNS(); err != nil {
 		return err
 	}
+	refreshIMEInputSource()
 
 	// Initialize the high-resolution timer.
 	initTimerNS()
@@ -642,6 +715,7 @@ func platformTerminate() error {
 	defer pool.Release()
 
 	// Release TIS input source if held.
+	darwinIMEInputSource.Store(false)
 	if _glfw.platformWindow.inputSource != 0 {
 		cfRelease(_glfw.platformWindow.inputSource)
 		_glfw.platformWindow.inputSource = 0

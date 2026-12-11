@@ -48,7 +48,7 @@ func (w *Window) inputKeyEx(key Key, scancode int, action Action, mods ModifierK
 	}
 
 	if w.callbacks.key != nil {
-		w.callbacks.key(w, key, scancode, action, mods, consumedByIME)
+		w.callbacks.key(w, key, scancode, action, mods, consumedByIME, platformIMEInputSource())
 	}
 }
 

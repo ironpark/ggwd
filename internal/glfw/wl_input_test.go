@@ -103,10 +103,11 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 		done       bool
 	}
 	type textEvt struct {
-		text        string
-		start, end  int
-		replacement bool
-		passthrough bool
+		text         string
+		start, end   int
+		replacement  bool
+		replacedText string
+		passthrough  bool
 	}
 
 	w := &Window{native: newNativeWindowState()}
@@ -117,11 +118,11 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 	var texts []textEvt
 	var ximCommits []string
 
-	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool, _ uint64) {
+	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool, _ string, _ uint64) {
 		comps = append(comps, compEvt{text, start, end, done})
 	})
-	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, _ uint64) {
-		texts = append(texts, textEvt{text, start, end, replacement, passthrough})
+	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, replacedText string, _ uint64) {
+		texts = append(texts, textEvt{text, start, end, replacement, replacedText, passthrough})
 	})
 	w.platform.textInputCallback = func(_ *Window, text string) {
 		ximCommits = append(ximCommits, text)
@@ -162,7 +163,7 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 	// 3. Syllable split: commit "한" + new preedit "ㄱ" in a single done.
 	// Order MUST be: clear prior preedit -> commit "한" -> set new preedit "ㄱ".
 	var order []string
-	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool, _ uint64) {
+	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool, _ string, _ uint64) {
 		if done {
 			order = append(order, "comp:done")
 		} else {
@@ -170,9 +171,9 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 		}
 		comps = append(comps, compEvt{text, start, end, done})
 	})
-	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, _ uint64) {
+	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, replacedText string, _ uint64) {
 		order = append(order, "text:"+text)
-		texts = append(texts, textEvt{text, start, end, replacement, passthrough})
+		texts = append(texts, textEvt{text, start, end, replacement, replacedText, passthrough})
 	})
 
 	ime.pendingCommit = "한"
@@ -209,8 +210,8 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 		t.Fatalf("step 4: expected composing=false after commit without new preedit")
 	}
 	lastText := texts[len(texts)-1]
-	if lastText != (textEvt{text: "글", start: -3, end: 0, replacement: true, passthrough: false}) {
-		t.Fatalf("step 4 text = %+v, want {글 -3 0 true false}", lastText)
+	if lastText != (textEvt{text: "글", start: -3, end: 0, replacement: true, replacedText: "한", passthrough: false}) {
+		t.Fatalf("step 4 text = %+v, want {글 -3 0 true 한 false}", lastText)
 	}
 	if w.native.before != "안녕 글" {
 		t.Fatalf("step 4: w.native.before = %q, want %q", w.native.before, "안녕 글")
@@ -236,6 +237,9 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 	}
 	if w.native.before != "가마" || w.native.after != "라" {
 		t.Fatalf("snapped surrounding = (%q, %q), want (\"가마\", \"라\")", w.native.before, w.native.after)
+	}
+	if got := texts[len(texts)-1].replacedText; got != "나다" {
+		t.Fatalf("step 5 replacedText = %q, want %q", got, "나다")
 	}
 
 	// 6. Stale done event predating minValidSerial (from disable/reset/re-enable) is ignored.
@@ -301,7 +305,7 @@ func TestWLKeyRepeatTimeoutAndDispatch(t *testing.T) {
 	w.keys[KeyA] = Press
 
 	var keyActions []Action
-	w.callbacks.key = func(_ *Window, key Key, scancode int, action Action, mods ModifierKey, _ bool) {
+	w.callbacks.key = func(_ *Window, key Key, scancode int, action Action, mods ModifierKey, _, _ bool) {
 		if key == KeyA {
 			keyActions = append(keyActions, action)
 		}
@@ -503,10 +507,10 @@ func TestWLOrderedConsumedByIMEAndResetTextInput(t *testing.T) {
 	}
 	var keys []keyLog
 	var doneCount int
-	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, mods ModifierKey, consumed bool) {
+	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, mods ModifierKey, consumed, _ bool) {
 		keys = append(keys, keyLog{key, action, mods, consumed})
 	}
-	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ uint64) {
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ string, _ uint64) {
 		if done && text == "" {
 			doneCount++
 		}

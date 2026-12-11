@@ -30,10 +30,10 @@ var (
 
 // Native hooks belong to the window and are accessed only on the main thread.
 type nativeWindowState struct {
-	text                         func(text string, start, end int, replacement, passthrough bool, seq uint64)
+	text                         func(text string, start, end int, replacement, passthrough bool, replacedText string, seq uint64)
 	before, after                string
 	drag                         func(phase int, x, y float64, paths []string)
-	composition                  func(text string, start, end, replStart, replEnd int, replacement, done bool, seq uint64)
+	composition                  func(text string, start, end, replStart, replEnd int, replacement, done bool, replacedText string, seq uint64)
 	getObject                    func(wparam, lparam uintptr) (uintptr, bool)
 	accessibilityChildren        func() uintptr
 	accessibilityHitTest         func(x, y float64) uintptr
@@ -71,14 +71,15 @@ const (
 )
 
 type imeTxEvent struct {
-	kind        imeTxEventKind
-	text        string
-	start, end  int
-	replStart   int
-	replEnd     int
-	replacement bool
-	done        bool
-	fromUnmark  bool
+	kind         imeTxEventKind
+	text         string
+	start, end   int
+	replStart    int
+	replEnd      int
+	replacement  bool
+	replacedText string
+	done         bool
+	fromUnmark   bool
 }
 
 type imeTransaction struct {
@@ -106,7 +107,7 @@ func (w *Window) SetDragCallback(f func(phase int, x, y float64, paths []string)
 	return w.platformEnableDrag()
 }
 
-func (w *Window) SetCompositionCallback(f func(text string, start, end, replStart, replEnd int, replacement, done bool, seq uint64)) {
+func (w *Window) SetCompositionCallback(f func(text string, start, end, replStart, replEnd int, replacement, done bool, replacedText string, seq uint64)) {
 	w.native.composition = f
 }
 
@@ -118,36 +119,49 @@ func (w *Window) nextIMESeq() uint64 {
 	return w.native.imeSeq
 }
 
-func (w *Window) inputComposition(text string, start, end int, done bool) {
-	w.inputCompositionReplace(text, start, end, 0, 0, false, done)
+// extractReplacedText returns the substring of (before + after) covered by the
+// caret-relative UTF-8 byte offsets [start, end), or empty when replace is false.
+func extractReplacedText(before, after string, start, end int, replace bool) string {
+	if !replace {
+		return ""
+	}
+	combined := before + after
+	lo := max(0, min(len(combined), len(before)+start))
+	hi := max(lo, min(len(combined), len(before)+end))
+	return combined[lo:hi]
 }
 
-func (w *Window) inputCompositionReplace(text string, start, end, replStart, replEnd int, replacement, done bool) {
-	w.inputCompositionInternal(text, start, end, replStart, replEnd, replacement, done, false)
+func (w *Window) inputComposition(text string, start, end int, done bool) {
+	w.inputCompositionReplace(text, start, end, 0, 0, false, "", done)
+}
+
+func (w *Window) inputCompositionReplace(text string, start, end, replStart, replEnd int, replacement bool, replacedText string, done bool) {
+	w.inputCompositionInternal(text, start, end, replStart, replEnd, replacement, replacedText, done, false)
 }
 
 func (w *Window) inputUnmarkComposition() {
-	w.inputCompositionInternal("", 0, 0, 0, 0, false, true, true)
+	w.inputCompositionInternal("", 0, 0, 0, 0, false, "", true, true)
 }
 
-func (w *Window) inputCompositionInternal(text string, start, end, replStart, replEnd int, replacement, done, fromUnmark bool) {
+func (w *Window) inputCompositionInternal(text string, start, end, replStart, replEnd int, replacement bool, replacedText string, done, fromUnmark bool) {
 	w.native.composing = !done && text != ""
 	if tx := w.native.orderedTx; tx != nil {
 		tx.events = append(tx.events, imeTxEvent{
-			kind:        imeTxComposition,
-			text:        text,
-			start:       start,
-			end:         end,
-			replStart:   replStart,
-			replEnd:     replEnd,
-			replacement: replacement,
-			done:        done,
-			fromUnmark:  fromUnmark,
+			kind:         imeTxComposition,
+			text:         text,
+			start:        start,
+			end:          end,
+			replStart:    replStart,
+			replEnd:      replEnd,
+			replacement:  replacement,
+			replacedText: replacedText,
+			done:         done,
+			fromUnmark:   fromUnmark,
 		})
 		return
 	}
 	if f := w.native.composition; f != nil {
-		w.emit(func(bool) { f(text, start, end, replStart, replEnd, replacement, done, w.nextIMESeq()) })
+		w.emit(func(bool) { f(text, start, end, replStart, replEnd, replacement, done, replacedText, w.nextIMESeq()) })
 	}
 }
 
@@ -248,7 +262,9 @@ func (w *Window) setTextInputContext(before, after string) {
 	w.platformSetTextInputContext()
 }
 
-func (w *Window) SetTextCallback(f func(string, int, int, bool, bool, uint64)) { w.native.text = f }
+func (w *Window) SetTextCallback(f func(string, int, int, bool, bool, string, uint64)) {
+	w.native.text = f
+}
 
 func (w *Window) beginKeyTransaction() *imeTransaction {
 	tx := &imeTransaction{
@@ -283,24 +299,25 @@ func (w *Window) flushIMEEvents(tx *imeTransaction) {
 		switch ev.kind {
 		case imeTxComposition:
 			if f := w.native.composition; f != nil {
-				f(ev.text, ev.start, ev.end, ev.replStart, ev.replEnd, ev.replacement, ev.done, w.nextIMESeq())
+				f(ev.text, ev.start, ev.end, ev.replStart, ev.replEnd, ev.replacement, ev.done, ev.replacedText, w.nextIMESeq())
 			}
 		case imeTxText:
 			if f := w.native.text; f != nil {
-				f(ev.text, ev.start, ev.end, ev.replacement, false, w.nextIMESeq())
+				f(ev.text, ev.start, ev.end, ev.replacement, false, ev.replacedText, w.nextIMESeq())
 			}
 		}
 	}
 }
 
-func (w *Window) emitNativeText(text string, start, end int, replace bool) {
+func (w *Window) emitNativeText(text string, start, end int, replace bool, replacedText string) {
 	if tx := w.native.orderedTx; tx != nil {
 		tx.events = append(tx.events, imeTxEvent{
-			kind:        imeTxText,
-			text:        text,
-			start:       start,
-			end:         end,
-			replacement: replace,
+			kind:         imeTxText,
+			text:         text,
+			start:        start,
+			end:          end,
+			replacement:  replace,
+			replacedText: replacedText,
 		})
 		return
 	}
@@ -309,10 +326,10 @@ func (w *Window) emitNativeText(text string, start, end int, replace bool) {
 		return
 	}
 	if w.native.ordered {
-		f(text, start, end, replace, false, w.nextIMESeq())
+		f(text, start, end, replace, false, replacedText, w.nextIMESeq())
 		return
 	}
-	w.emit(func(pass bool) { f(text, start, end, replace, pass, w.nextIMESeq()) })
+	w.emit(func(pass bool) { f(text, start, end, replace, pass, replacedText, w.nextIMESeq()) })
 }
 
 // emit runs fn now, or once the key event being interpreted is, with

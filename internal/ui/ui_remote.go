@@ -1528,13 +1528,13 @@ func inputEvent(w AppWindow, in *remote.Input) Event {
 	case remote.InputScroll:
 		return ScrollEvent{Window: w, X: in.X, Y: in.Y, Line: in.Line, Modifiers: modsFromRemote(in.Mods), Phase: ScrollPhase(in.Phase), Precise: in.Precise}
 	case remote.InputKey:
-		return KeyEvent{Window: w, Key: Key(in.Key), Pressed: in.Pressed, Repeat: in.Repeat, Modifiers: modsFromRemote(in.Mods), ConsumedByIME: in.ConsumedByIME}
+		return KeyEvent{Window: w, Key: Key(in.Key), Pressed: in.Pressed, Repeat: in.Repeat, Modifiers: modsFromRemote(in.Mods), ConsumedByIME: in.ConsumedByIME, IMEInputSource: in.IMEInputSource}
 	case remote.InputText:
 		return TextEvent{Window: w, Text: in.Text, ReplacementStart: in.Start, ReplacementEnd: in.End,
-			HasReplacement: in.HasReplacement, Passthrough: in.Passthrough, Seq: in.IMESeq}
+			HasReplacement: in.HasReplacement, ReplacedText: in.ReplacedText, Passthrough: in.Passthrough, Seq: in.IMESeq}
 	case remote.InputComposition:
 		return CompositionEvent{Window: w, Text: in.Text, Start: in.Start, End: in.End,
-			ReplacementStart: in.ReplStart, ReplacementEnd: in.ReplEnd, HasReplacement: in.HasReplacement, Done: in.Done, Seq: in.IMESeq}
+			ReplacementStart: in.ReplStart, ReplacementEnd: in.ReplEnd, HasReplacement: in.HasReplacement, ReplacedText: in.ReplacedText, Done: in.Done, Seq: in.IMESeq}
 	case remote.InputDrag:
 		var files fs.FS
 		if len(in.Paths) > 0 {

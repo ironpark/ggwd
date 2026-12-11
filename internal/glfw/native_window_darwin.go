@@ -97,7 +97,7 @@ func (w *Window) commitOrDiscardMarkedForShortcut() {
 	w.native.discardingIME = false
 
 	if marked != "" && w.native.textEnabled && w.native.text != nil {
-		w.native.text(marked, 0, 0, false, false, w.nextIMESeq())
+		w.native.text(marked, 0, 0, false, false, "", w.nextIMESeq())
 		w.native.before += marked
 		return
 	}
@@ -291,6 +291,7 @@ func (w *Window) setNativeMarkedText(str objc.ID, selected, replacement nsRange)
 	selEndUTF16 := int(selected.Location + selected.Length)
 	spliced := false
 	replStart, replEnd, hasRepl := 0, 0, false
+	var replacedText string
 
 	if replacement.Location < uintptr(^uint(0)>>1) {
 		prefix := utf16Length(before)
@@ -313,6 +314,7 @@ func (w *Window) setNativeMarkedText(str objc.ID, selected, replacement nsRange)
 				combined := before + after
 				lo := max(0, min(len(combined), len(before)+replStart))
 				hi := max(lo, min(len(combined), len(before)+replEnd))
+				replacedText = combined[lo:hi]
 				w.native.before, w.native.after = combined[:lo], combined[hi:]
 			}
 		}
@@ -326,7 +328,7 @@ func (w *Window) setNativeMarkedText(str objc.ID, selected, replacement nsRange)
 	if text == "" {
 		w.native.selectionStart, w.native.selectionEnd = 0, 0
 		if wasComposing || hasRepl {
-			w.inputCompositionReplace("", 0, 0, replStart, replEnd, hasRepl, wasComposing)
+			w.inputCompositionReplace("", 0, 0, replStart, replEnd, hasRepl, replacedText, wasComposing)
 		}
 		return
 	}
@@ -347,7 +349,7 @@ func (w *Window) setNativeMarkedText(str objc.ID, selected, replacement nsRange)
 		text,
 		utf16ByteOffset(text, selStartUTF16),
 		utf16ByteOffset(text, selEndUTF16),
-		replStart, replEnd, hasRepl, false,
+		replStart, replEnd, hasRepl, replacedText, false,
 	)
 }
 
@@ -364,6 +366,7 @@ func (w *Window) insertNativeText(text string, replacement nsRange) {
 	before, after := w.native.before, w.native.after
 	marked := w.markedString()
 	start, end, replace := nativeReplacementOffsets(before, marked, after, replacement)
+	replacedText := extractReplacedText(before, after, start, end, replace)
 	if w.native.ordered && w.native.orderedTx == nil {
 		w.native.committingText = true
 		w.platform.view.Send(sel_unmarkText)
@@ -371,7 +374,7 @@ func (w *Window) insertNativeText(text string, replacement nsRange) {
 	} else {
 		w.platform.view.Send(sel_unmarkText)
 	}
-	w.emitNativeText(text, start, end, replace)
+	w.emitNativeText(text, start, end, replace, replacedText)
 	// AppKit can issue a commit and the next marked text in a single key event.
 	// Keep its surrounding-text view current before the app drains the events.
 	if replace {

@@ -120,7 +120,7 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 			w.inputComposition("", 0, 0, true)
 			if text != "" {
 				if w.native.text != nil {
-					w.native.text(text, 0, 0, false, false, w.nextIMESeq())
+					w.native.text(text, 0, 0, false, false, "", w.nextIMESeq())
 				} else {
 					for _, r := range text {
 						w.inputChar(r, getKeyMods(), true)
@@ -181,3 +181,5 @@ func (w *Window) platformStartWaylandDrag([]DragOffer, func(bool)) error {
 	return ErrDragUnsupported
 }
 func (w *Window) platformActivateWithToken(string) bool { return false }
+
+func platformIMEInputSource() bool { return false }

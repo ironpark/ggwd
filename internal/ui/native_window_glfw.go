@@ -120,13 +120,13 @@ func (w *appWindow) ActivateWithToken(token string) bool {
 func (u *glfwBackend) registerNativeCallbacks() error {
 	aw := u.appWindow()
 	u.window.SetTextInputEnabled(true)
-	u.window.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, seq uint64) {
-		u.ui.pushEvent(TextEvent{Window: aw, Text: text, ReplacementStart: start, ReplacementEnd: end, HasReplacement: replacement, Passthrough: passthrough, Seq: seq})
+	u.window.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, replacedText string, seq uint64) {
+		u.ui.pushEvent(TextEvent{Window: aw, Text: text, ReplacementStart: start, ReplacementEnd: end, HasReplacement: replacement, ReplacedText: replacedText, Passthrough: passthrough, Seq: seq})
 		aw.RequestFrame()
 	})
-	u.window.SetCompositionCallback(func(text string, start, end, replStart, replEnd int, replacement, done bool, seq uint64) {
+	u.window.SetCompositionCallback(func(text string, start, end, replStart, replEnd int, replacement, done bool, replacedText string, seq uint64) {
 		u.ui.pushEvent(CompositionEvent{Window: aw, Text: text, Start: start, End: end,
-			ReplacementStart: replStart, ReplacementEnd: replEnd, HasReplacement: replacement, Done: done, Seq: seq})
+			ReplacementStart: replStart, ReplacementEnd: replEnd, HasReplacement: replacement, ReplacedText: replacedText, Done: done, Seq: seq})
 		// Posting an empty event also wakes a native wait that is servicing a
 		// synchronous callback (notably OLE) without returning a queued message.
 		aw.RequestFrame()

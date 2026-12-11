@@ -642,15 +642,15 @@ func TestX11OrderedConsumedByIMEAndResetTextInput(t *testing.T) {
 
 	var log []string
 	var lastTextSeq uint64
-	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, mods ModifierKey, consumed bool) {
+	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, mods ModifierKey, consumed, _ bool) {
 		if action == Press {
 			log = append(log, fmt.Sprintf("key:%d:%d:%t", key, mods, consumed))
 		}
 	}
-	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, seq uint64) {
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ string, seq uint64) {
 		log = append(log, fmt.Sprintf("comp:%q:%t:%d", text, done, seq))
 	})
-	w.SetTextCallback(func(text string, _, _ int, _, _ bool, seq uint64) {
+	w.SetTextCallback(func(text string, _, _ int, _, _ bool, _ string, seq uint64) {
 		lastTextSeq = seq
 		log = append(log, fmt.Sprintf("text:%q:%d", text, seq))
 	})

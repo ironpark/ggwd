@@ -74,10 +74,10 @@ func TestKeyTransactionUnmarkMergeAndSeq(t *testing.T) {
 		text string
 		seq  uint64
 	}
-	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, seq uint64) {
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ string, seq uint64) {
 		log = append(log, compEv{text: text, done: done, seq: seq})
 	})
-	w.SetTextCallback(func(text string, _, _ int, _, _ bool, seq uint64) {
+	w.SetTextCallback(func(text string, _, _ int, _, _ bool, _ string, seq uint64) {
 		log = append(log, textEv{text: text, seq: seq})
 	})
 
@@ -86,8 +86,8 @@ func TestKeyTransactionUnmarkMergeAndSeq(t *testing.T) {
 	w.native.composing = true
 	tx := w.beginKeyTransaction()
 	w.inputUnmarkComposition()
-	w.emitNativeText("하", 0, 0, false)
-	w.inputCompositionReplace("가", 3, 3, 0, 0, false, false)
+	w.emitNativeText("하", 0, 0, false, "")
+	w.inputCompositionReplace("가", 3, 3, 0, 0, false, "", false)
 	res := w.endKeyTransaction(tx, true)
 	w.flushIMEEvents(res)
 
@@ -122,7 +122,7 @@ func TestKeyTransactionUnmarkMergeAndSeq(t *testing.T) {
 	w.inputComposition("b", 1, 1, false)
 	innerRes := w.endKeyTransaction(inner, true)
 	w.flushIMEEvents(innerRes)
-	w.emitNativeText("c", 0, 0, false)
+	w.emitNativeText("c", 0, 0, false, "")
 	outerRes := w.endKeyTransaction(outer, true)
 	w.flushIMEEvents(outerRes)
 	wantNested := []any{
@@ -140,7 +140,7 @@ func TestKeyTransactionUnmarkMergeAndSeq(t *testing.T) {
 	w.native.composing = true
 	tx3 := w.beginKeyTransaction()
 	w.inputUnmarkComposition()
-	w.emitNativeText("하", 0, 0, false)
+	w.emitNativeText("하", 0, 0, false, "")
 	res3 := w.endKeyTransaction(tx3, true)
 	w.flushIMEEvents(res3)
 	want3 := []any{compEv{text: "", done: true, seq: 7}}
@@ -166,15 +166,15 @@ func TestOrderedFalseInterpretKeyPassthroughOrder(t *testing.T) {
 		text        string
 		passthrough bool
 	}
-	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, _ ModifierKey, consumed bool) {
+	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, _ ModifierKey, consumed, _ bool) {
 		if action == Press {
 			log = append(log, keyEv{key: key, consumed: consumed})
 		}
 	}
-	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ uint64) {
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ string, _ uint64) {
 		log = append(log, compEv{text: text, done: done})
 	})
-	w.SetTextCallback(func(text string, _, _ int, _, passthrough bool, _ uint64) {
+	w.SetTextCallback(func(text string, _, _ int, _, passthrough bool, _ string, _ uint64) {
 		log = append(log, textEv{text: text, passthrough: passthrough})
 	})
 
@@ -182,7 +182,7 @@ func TestOrderedFalseInterpretKeyPassthroughOrder(t *testing.T) {
 	w.inputKey(KeyEnter, 0x24, Press, 0)
 	w.interpretKey(func() {
 		w.inputComposition("", 0, 0, true)
-		w.emitNativeText("한", 0, 0, false)
+		w.emitNativeText("한", 0, 0, false, "")
 		w.native.keyCommand = true
 	})
 
@@ -196,12 +196,44 @@ func TestOrderedFalseInterpretKeyPassthroughOrder(t *testing.T) {
 	}
 }
 
+func TestClassifyTISInputSourceAndKeyStamp(t *testing.T) {
+	if classifyTISInputSource(false, 0, nil) {
+		t.Fatal("direct keyboard layout classified as IME input source")
+	}
+	if classifyTISInputSource(true, 1, func(uintptr) bool { return true }) {
+		t.Fatal("ASCII-capable input mode (e.g. Romaji) classified as IME input source")
+	}
+	if !classifyTISInputSource(true, 1, func(uintptr) bool { return false }) {
+		t.Fatal("non-ASCII input mode (e.g. Korean/Hiragana/Pinyin) not classified as IME input source")
+	}
+	if !classifyTISInputSource(true, 0, func(uintptr) bool { return true }) {
+		t.Fatal("input mode with nil ASCII-capable property not classified as IME input source")
+	}
+
+	// Verify inputKeyEx stamps darwinIMEInputSource onto key callbacks on the main thread.
+	orig := darwinIMEInputSource.Load()
+	defer darwinIMEInputSource.Store(orig)
+
+	w := &Window{native: newNativeWindowState()}
+	var got []bool
+	w.callbacks.key = func(_ *Window, _ Key, _ int, _ Action, _ ModifierKey, _, imeInputSource bool) {
+		got = append(got, imeInputSource)
+	}
+	darwinIMEInputSource.Store(false)
+	w.inputKeyEx(KeyJ, 0x26, Press, 0, false)
+	darwinIMEInputSource.Store(true)
+	w.inputKeyEx(KeyJ, 0x26, Release, 0, false)
+	if !reflect.DeepEqual(got, []bool{false, true}) {
+		t.Fatalf("stamped IMEInputSource = %v, want [false true]", got)
+	}
+}
+
 func TestSeqStaleGuardsAndResetTextInput(t *testing.T) {
 	w := &Window{native: newNativeWindowState()}
 	w.SetTextInputOrdered(true)
 
 	var comps []uint64
-	w.SetCompositionCallback(func(_ string, _, _, _, _ int, _ bool, _ bool, seq uint64) {
+	w.SetCompositionCallback(func(_ string, _, _, _, _ int, _ bool, _ bool, _ string, seq uint64) {
 		comps = append(comps, seq)
 	})
 

@@ -228,9 +228,9 @@ Events. Every event but `StartEvent`, `WakeEvent`, `SystemColorModeEvent` and
 | `WindowStateEvent` | `State WindowState` | minimized, maximized, fullscreen or restored, by the app, the user or the platform; the browser reports fullscreen alone |
 | `CloseEvent` | | the user asked to close; the window closes after the event unless `KeepOpen()` was called |
 | `ClosedEvent` | | the window closed; its last event, after which its methods do nothing |
-| `KeyEvent` | `Key`, `Pressed`, `Repeat bool`, `Modifiers Mods`, `ConsumedByIME bool` | OS key repeat; modifiers captured at the event, before later releases; `ConsumedByIME` is set in ordered mode when the IME took the press |
-| `TextEvent` | `Text string`, `Replacement *TextRange`, `Passthrough bool`, `Seq uint64` | committed text; `Replacement` is the UTF-8 byte range around the supplied context's caret that the text replaces, or nil; `Seq` is the main-thread IME sequence |
-| `CompositionEvent` | `Text string`, `Start, End int`, `Replacement *TextRange`, `Done bool`, `Seq uint64` | macOS, Windows, X11 and Wayland marked text; selection is UTF-8 bytes within Text; Done ends the composition with empty Text; `Seq` is the main-thread IME sequence |
+| `KeyEvent` | `Key`, `Pressed`, `Repeat bool`, `Modifiers Mods`, `ConsumedByIME bool`, `IMEInputSource bool` | OS key repeat; modifiers captured at the event, before later releases; `ConsumedByIME` is set in ordered mode when the IME took the press; `IMEInputSource` is stamped on macOS when a non-ASCII-capable IME input mode is active |
+| `TextEvent` | `Text string`, `Replacement *TextRange`, `ReplacedText string`, `Passthrough bool`, `Seq uint64` | committed text; `Replacement` is the UTF-8 byte range around the supplied context's caret that the text replaces, or nil (`ReplacedText` is the matched substring from the main-thread context); `Seq` is the main-thread IME sequence |
+| `CompositionEvent` | `Text string`, `Start, End int`, `Replacement *TextRange`, `ReplacedText string`, `Done bool`, `Seq uint64` | macOS, Windows, X11 and Wayland marked text; selection is UTF-8 bytes within Text; Done ends the composition with empty Text; `Seq` is the main-thread IME sequence |
 | `MouseMoveEvent` | `X, Y float64`, `Modifiers Mods` | modifiers held as the cursor moved |
 | `MouseEnterEvent` | `Entered bool` | the cursor entered or left the client area |
 | `MouseButtonEvent` | `Button`, `Pressed`, `X, Y`, `Modifiers Mods` | modifiers held at the press, even one pressed while another window had the focus |

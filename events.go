@@ -149,14 +149,17 @@ type ClosedEvent struct {
 
 // KeyEvent reports a key press or release. Repeat is set for the presses the OS generates while
 // the key is held. ConsumedByIME is set when ordered text input is enabled (see
-// [Window.SetTextInputOrdered]) and the native IME consumed the key press.
+// [Window.SetTextInputOrdered]) and the native IME consumed the key press. IMEInputSource is
+// stamped on the main thread when a non-ASCII-capable keyboard input mode (such as Korean,
+// Japanese Hiragana or Chinese Pinyin on macOS) is active at the time of the key event.
 type KeyEvent struct {
-	Window        *Window
-	Key           Key
-	Pressed       bool
-	Repeat        bool
-	Modifiers     Mods
-	ConsumedByIME bool
+	Window         *Window
+	Key            Key
+	Pressed        bool
+	Repeat         bool
+	Modifiers      Mods
+	ConsumedByIME  bool
+	IMEInputSource bool
 }
 
 // TextEvent carries the characters the user typed.
@@ -166,6 +169,9 @@ type TextEvent struct {
 	// Replacement is the text that Text replaces, when a native IME replaces surrounding text
 	// (for example the macOS accent menu), and nil otherwise.
 	Replacement *TextRange
+	// ReplacedText is the substring extracted from the main thread's surrounding-text context
+	// that Replacement covered when this event was generated, or empty when Replacement is nil.
+	ReplacedText string
 	// Passthrough reports that the IME committed the text and also passed
 	// the key that typed it on, as a KeyEvent, rather than consuming it:
 	// the macOS Korean IME commits the syllable it holds as Enter is
@@ -191,7 +197,10 @@ type CompositionEvent struct {
 	// Replacement is the surrounding text around the caret that this composition replaces
 	// (for example reconversion or setMarkedText with a replacementRange), and nil otherwise.
 	Replacement *TextRange
-	Done        bool
+	// ReplacedText is the substring extracted from the main thread's surrounding-text context
+	// that Replacement covered when this event was generated, or empty when Replacement is nil.
+	ReplacedText string
+	Done         bool
 	// Seq is the monotonically increasing main-thread IME event sequence number.
 	Seq uint64
 }

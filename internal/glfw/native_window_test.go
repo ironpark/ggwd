@@ -21,8 +21,8 @@ func TestUTF16ByteOffset(t *testing.T) {
 func TestCompositionCallbacksBelongToWindow(t *testing.T) {
 	var a, b Window
 	var gotA, gotB []string
-	a.SetCompositionCallback(func(text string, _, _, _, _ int, _, _ bool, _ uint64) { gotA = append(gotA, text) })
-	b.SetCompositionCallback(func(text string, _, _, _, _ int, _, _ bool, _ uint64) { gotB = append(gotB, text) })
+	a.SetCompositionCallback(func(text string, _, _, _, _ int, _, _ bool, _ string, _ uint64) { gotA = append(gotA, text) })
+	b.SetCompositionCallback(func(text string, _, _, _, _ int, _, _ bool, _ string, _ uint64) { gotB = append(gotB, text) })
 	a.inputComposition("한", 3, 3, false)
 	b.inputComposition("日", 0, 3, false)
 	a.inputComposition("", 0, 0, true)
@@ -31,5 +31,20 @@ func TestCompositionCallbacksBelongToWindow(t *testing.T) {
 	}
 	if a.native.composing || !b.native.composing {
 		t.Fatal("ending one composition changed the other window")
+	}
+}
+
+func TestExtractReplacedText(t *testing.T) {
+	if got := extractReplacedText("안녕", "하세요", -3, 0, false); got != "" {
+		t.Fatalf("replace=false got %q, want empty", got)
+	}
+	if got := extractReplacedText("안녕", "하세요", -3, 0, true); got != "녕" {
+		t.Fatalf("before-caret got %q, want 녕", got)
+	}
+	if got := extractReplacedText("ab", "cd", -1, 1, true); got != "bc" {
+		t.Fatalf("spanning caret got %q, want bc", got)
+	}
+	if got := extractReplacedText("ab", "cd", -99, 99, true); got != "abcd" {
+		t.Fatalf("clamped got %q, want abcd", got)
 	}
 }

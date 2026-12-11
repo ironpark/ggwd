@@ -266,12 +266,13 @@ func (c CloseEvent) KeepOpen() {
 // KeyEvent reports a key press or release. Repeat is set for the presses the OS generates while
 // the key is held.
 type KeyEvent struct {
-	Window        AppWindow
-	Key           Key
-	Pressed       bool
-	Repeat        bool
-	Modifiers     KeyModifiers
-	ConsumedByIME bool
+	Window         AppWindow
+	Key            Key
+	Pressed        bool
+	Repeat         bool
+	Modifiers      KeyModifiers
+	ConsumedByIME  bool
+	IMEInputSource bool
 }
 
 type KeyModifiers struct{ Shift, Ctrl, Alt, Meta bool }
@@ -282,6 +283,7 @@ type TextEvent struct {
 	Text                             string
 	ReplacementStart, ReplacementEnd int
 	HasReplacement                   bool
+	ReplacedText                     string
 	Passthrough                      bool
 	Seq                              uint64
 }
@@ -292,6 +294,7 @@ type CompositionEvent struct {
 	Start, End                       int
 	ReplacementStart, ReplacementEnd int
 	HasReplacement                   bool
+	ReplacedText                     string
 	Done                             bool
 	Seq                              uint64
 }

@@ -571,6 +571,8 @@ func (w *Window) platformResetTextInput() {
 	}
 }
 
+func platformIMEInputSource() bool { return false }
+
 func (w *Window) platformCancelMousePress() {
 	if activePlatform == PlatformWayland {
 		w.wlCancelMousePress()

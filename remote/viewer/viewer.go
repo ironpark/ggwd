@@ -70,15 +70,15 @@ func Input(ev ggwd.Event) (remote.Input, bool) {
 	case ggwd.ScrollEvent:
 		return remote.Input{Kind: remote.InputScroll, X: ev.X, Y: ev.Y, Line: ev.Line, Mods: Mods(ev.Modifiers), Phase: int(ev.Phase), Precise: ev.Precise}, true
 	case ggwd.KeyEvent:
-		return remote.Input{Kind: remote.InputKey, Key: int(ev.Key), Pressed: ev.Pressed, Repeat: ev.Repeat, Mods: Mods(ev.Modifiers), ConsumedByIME: ev.ConsumedByIME}, true
+		return remote.Input{Kind: remote.InputKey, Key: int(ev.Key), Pressed: ev.Pressed, Repeat: ev.Repeat, Mods: Mods(ev.Modifiers), ConsumedByIME: ev.ConsumedByIME, IMEInputSource: ev.IMEInputSource}, true
 	case ggwd.TextEvent:
-		in := remote.Input{Kind: remote.InputText, Text: ev.Text, Passthrough: ev.Passthrough, IMESeq: ev.Seq}
+		in := remote.Input{Kind: remote.InputText, Text: ev.Text, ReplacedText: ev.ReplacedText, Passthrough: ev.Passthrough, IMESeq: ev.Seq}
 		if r := ev.Replacement; r != nil {
 			in.HasReplacement, in.Start, in.End = true, r.Start, r.End
 		}
 		return in, true
 	case ggwd.CompositionEvent:
-		in := remote.Input{Kind: remote.InputComposition, Text: ev.Text, Start: ev.Start, End: ev.End, Done: ev.Done, IMESeq: ev.Seq}
+		in := remote.Input{Kind: remote.InputComposition, Text: ev.Text, Start: ev.Start, End: ev.End, ReplacedText: ev.ReplacedText, Done: ev.Done, IMESeq: ev.Seq}
 		if r := ev.Replacement; r != nil {
 			in.HasReplacement, in.ReplStart, in.ReplEnd = true, r.Start, r.End
 		}

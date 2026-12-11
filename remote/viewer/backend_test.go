@@ -127,7 +127,7 @@ func runApp() error {
 				w.SetTextInputContextAt("stale", "drop", 1)
 				w.SetTextInputContextAt("fresh", "tail", 5)
 			case ev.Key == ggwd.KeyC:
-				w.SetTitle(fmt.Sprintf("key consumed=%t", ev.ConsumedByIME))
+				w.SetTitle(fmt.Sprintf("key consumed=%t ime=%t", ev.ConsumedByIME, ev.IMEInputSource))
 			case ev.Key == ggwd.KeyV:
 				// A paste of the viewer's clipboard, copied back with a mark.
 				text, err := ggwd.ClipboardText()
@@ -208,13 +208,13 @@ func runApp() error {
 		case ggwd.ReopenEvent:
 			w.SetTitle("got reopen")
 		case ggwd.CompositionEvent:
-			w.SetTitle(fmt.Sprintf("composition %s %d %d %t seq=%d", ev.Text, ev.Start, ev.End, ev.Done, ev.Seq))
+			w.SetTitle(fmt.Sprintf("composition %s %d %d %t repl=%s seq=%d", ev.Text, ev.Start, ev.End, ev.Done, ev.ReplacedText, ev.Seq))
 		case ggwd.TextEvent:
 			var r ggwd.TextRange
 			if ev.Replacement != nil {
 				r = *ev.Replacement
 			}
-			w.SetTitle(fmt.Sprintf("text %s %v %t seq=%d", ev.Text, r, ev.Passthrough, ev.Seq))
+			w.SetTitle(fmt.Sprintf("text %s %v %t repl=%s seq=%d", ev.Text, r, ev.Passthrough, ev.ReplacedText, ev.Seq))
 		case ggwd.DropEvent:
 			entries, err := fs.ReadDir(ev.Files, ".")
 			if err != nil {
@@ -532,9 +532,9 @@ func TestTextInputAndDrops(t *testing.T) {
 	})
 
 	input(ggwd.CompositionEvent{Text: "한", Start: 0, End: 3, Seq: 4})
-	v.awaitTitle("composition 한 0 3 false seq=4")
-	input(ggwd.TextEvent{Text: "한", Replacement: &ggwd.TextRange{Start: 1, End: 2}, Passthrough: true, Seq: 5})
-	v.awaitTitle("text 한 {1 2} true seq=5")
+	v.awaitTitle("composition 한 0 3 false repl= seq=4")
+	input(ggwd.TextEvent{Text: "한", Replacement: &ggwd.TextRange{Start: 1, End: 2}, ReplacedText: "가", Passthrough: true, Seq: 5})
+	v.awaitTitle("text 한 {1 2} true repl=가 seq=5")
 
 	dir := t.TempDir()
 	var paths []string
@@ -622,11 +622,11 @@ func TestOrderedIMEAndReset(t *testing.T) {
 		return ok && ti.Enabled && ti.Ordered && ti.Before == "init" && ti.After == "ctx" && ti.HasContextSeq && ti.ContextSeq == 0
 	})
 
-	// ConsumedByIME and Seq propagate cleanly.
-	input(ggwd.TextEvent{Text: "가", Seq: 5})
-	v.awaitTitle("text 가 {0 0} false seq=5")
-	input(ggwd.KeyEvent{Key: ggwd.KeyC, Pressed: true, ConsumedByIME: true})
-	v.awaitTitle("key consumed=true")
+	// ConsumedByIME, IMEInputSource, ReplacedText, and Seq propagate cleanly.
+	input(ggwd.TextEvent{Text: "가", Replacement: &ggwd.TextRange{Start: -3, End: 0}, ReplacedText: "나", Seq: 5})
+	v.awaitTitle("text 가 {-3 0} false repl=나 seq=5")
+	input(ggwd.KeyEvent{Key: ggwd.KeyC, Pressed: true, ConsumedByIME: true, IMEInputSource: true})
+	v.awaitTitle("key consumed=true ime=true")
 
 	// KeyX calls ResetTextInput(1) (stale, ignored) then ResetTextInput(5),
 	// and SetTextInputContextAt("stale", ..., 1) (ignored) then SetTextInputContextAt("fresh", "tail", 5).

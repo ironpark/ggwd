@@ -1104,3 +1104,112 @@ func TestMacOSResetTextInputAndSeqStaleGuard(t *testing.T) {
 		t.Fatalf("context after ResetTextInput+SetTextInputContextAt = %q, want \"xyzw\"", got)
 	}
 }
+
+func TestMacOSReplacedTextAndCaretInvalidation(t *testing.T) {
+	initObjcRuntimeHelpers()
+	w, err := ggwd.NewWindow(&ggwd.WindowOptions{
+		Title:  "ggwd replaced text & caret invalidation test",
+		Width:  320,
+		Height: 200,
+		Hidden: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	nsWindow := objc.ID(native.Handle(w))
+	view := nsWindow.Send(objc.RegisterName("contentView"))
+	delegate := nsWindow.Send(objc.RegisterName("delegate"))
+	w.SetTextInputEnabled(true)
+	w.SetTextInputOrdered(true)
+	w.SetTextInputContext("가나", "다")
+	ggwd.DrainEventsForTest()
+
+	selSetMarked := objc.RegisterName("setMarkedText:selectedRange:replacementRange:")
+	selInsertText := objc.RegisterName("insertText:replacementRange:")
+	selAutorelease := objc.RegisterName("autorelease")
+	nsStr := func(s string) objc.ID {
+		return cocoa.NSString_alloc().InitWithUTF8String(s).ID.Send(selAutorelease)
+	}
+
+	// 1. setMarkedText replacing "나" (UTF-16 range [1, 1)) populates CompositionEvent.ReplacedText.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("매"), nsRange{Location: 1, Length: 0}, nsRange{Location: 1, Length: 1})
+	})
+	evs := ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("setMarkedText events = %#v, want 1 CompositionEvent", evs)
+	}
+	ce, ok := evs[0].(ggwd.CompositionEvent)
+	if !ok || ce.Text != "매" || ce.Replacement == nil || *ce.Replacement != (ggwd.TextRange{Start: -3, End: 0}) || ce.ReplacedText != "나" {
+		t.Fatalf("CompositionEvent = %#v, want Text=매 Replacement={-3,0} ReplacedText=나", evs[0])
+	}
+
+	// 2. insertText replacing "가" (UTF-16 range [0, 1)) in remaining context ("가", "다")
+	// populates TextEvent.ReplacedText = "가".
+	w.SetTextInputContext("가", "다")
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selInsertText, nsStr("담"), nsRange{Location: 0, Length: 1})
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("insertText events = %#v, want 1 TextEvent", evs)
+	}
+	te, ok := evs[0].(ggwd.TextEvent)
+	if !ok || te.Text != "담" || te.Replacement == nil || *te.Replacement != (ggwd.TextRange{Start: -3, End: 0}) || te.ReplacedText != "가" {
+		t.Fatalf("TextEvent = %#v, want Text=담 Replacement={-3,0} ReplacedText=가", evs[0])
+	}
+
+	// 3. windowDidMove: and viewDidChangeBackingProperties invalidate character coordinates
+	// when textEnabled is true, and skip invalidation when textEnabled is false.
+	origClass := objcGetClass(view)
+	mockCtx := objc.ID(mockInputContextClass()).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
+	defer func() {
+		ggwd.RunOnMainThreadForTest(func() {
+			mockIMEHandlerMu.Lock()
+			delete(mockViewCtxs, view)
+			delete(mockCtxInvalid, mockCtx)
+			mockIMEHandlerMu.Unlock()
+			objcSetClass(view, origClass)
+			mockCtx.Send(objc.RegisterName("release"))
+		})
+	}()
+	ggwd.RunOnMainThreadForTest(func() {
+		mockIMEHandlerMu.Lock()
+		mockViewCtxs[view] = mockCtx
+		mockIMEHandlerMu.Unlock()
+		objcSetClass(view, mockViewClass())
+	})
+
+	selWindowDidMove := objc.RegisterName("windowDidMove:")
+	selViewDidChangeBacking := objc.RegisterName("viewDidChangeBackingProperties")
+	selWindowDidBecomeKey := objc.RegisterName("windowDidBecomeKey:")
+
+	ggwd.RunOnMainThreadForTest(func() {
+		delegate.Send(selWindowDidMove, objc.ID(0))
+		view.Send(selViewDidChangeBacking)
+		delegate.Send(selWindowDidBecomeKey, objc.ID(0))
+	})
+	mockIMEHandlerMu.Lock()
+	invalids := mockCtxInvalid[mockCtx]
+	mockIMEHandlerMu.Unlock()
+	if invalids != 2 {
+		t.Fatalf("invalidateCharacterCoordinates count (enabled) = %d, want 2", invalids)
+	}
+
+	w.SetTextInputEnabled(false)
+	ggwd.RunOnMainThreadForTest(func() {
+		mockIMEHandlerMu.Lock()
+		mockCtxInvalid[mockCtx] = 0
+		mockIMEHandlerMu.Unlock()
+		delegate.Send(selWindowDidMove, objc.ID(0))
+		view.Send(selViewDidChangeBacking)
+	})
+	mockIMEHandlerMu.Lock()
+	invalids = mockCtxInvalid[mockCtx]
+	mockIMEHandlerMu.Unlock()
+	if invalids != 0 {
+		t.Fatalf("invalidateCharacterCoordinates count (disabled) = %d, want 0", invalids)
+	}
+}

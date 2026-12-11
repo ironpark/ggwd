@@ -185,6 +185,8 @@ var (
 	cfStringCreateWithCString         func(alloc uintptr, cStr string, encoding uint32) uintptr
 	cfArrayGetCount                   func(array uintptr) int
 	cfArrayGetValueAtIndex            func(array uintptr, index int) uintptr
+	cfBooleanGetValue                 func(boolean uintptr) bool
+	cfEqual                           func(cf1, cf2 uintptr) bool
 	cfRelease                         func(cf uintptr)
 	cfDataGetBytePtr                  func(theData uintptr) uintptr
 	cfStringCreateWithCharacters      func(alloc uintptr, chars *uint16, numChars int) uintptr
@@ -571,6 +573,8 @@ func init() {
 	purego.RegisterLibFunc(&cfStringCreateWithCString, coreFoundation, "CFStringCreateWithCString")
 	purego.RegisterLibFunc(&cfArrayGetCount, coreFoundation, "CFArrayGetCount")
 	purego.RegisterLibFunc(&cfArrayGetValueAtIndex, coreFoundation, "CFArrayGetValueAtIndex")
+	purego.RegisterLibFunc(&cfBooleanGetValue, coreFoundation, "CFBooleanGetValue")
+	purego.RegisterLibFunc(&cfEqual, coreFoundation, "CFEqual")
 	purego.RegisterLibFunc(&cfRelease, coreFoundation, "CFRelease")
 	purego.RegisterLibFunc(&cfDataGetBytePtr, coreFoundation, "CFDataGetBytePtr")
 	purego.RegisterLibFunc(&cfStringCreateWithCharacters, coreFoundation, "CFStringCreateWithCharacters")

@@ -140,7 +140,7 @@ func (w *Window) emitXIMText(text string, mods ModifierKey, plain bool) bool {
 	clean := string(filtered)
 	if w.native.textEnabled && w.native.text != nil {
 		if plain && clean != "" {
-			w.native.text(clean, 0, 0, false, false, w.nextIMESeq())
+			w.native.text(clean, 0, 0, false, false, "", w.nextIMESeq())
 			w.native.before += clean
 		}
 	} else {

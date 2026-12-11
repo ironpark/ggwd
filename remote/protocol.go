@@ -372,6 +372,12 @@ type Input struct {
 	// ConsumedByIME reports whether a key press was consumed by the viewer's native IME when
 	// ordered text input is enabled.
 	ConsumedByIME bool
+	// IMEInputSource reports whether a non-ASCII-capable IME input mode was active on the
+	// viewer when a key event was generated.
+	IMEInputSource bool
+	// ReplacedText is the substring extracted from the viewer's main-thread context that
+	// Replacement covered, or empty when HasReplacement is false.
+	ReplacedText string
 	// IMESeq is the monotonically increasing main-thread IME event sequence number from the viewer.
 	IMESeq uint64
 }
@@ -963,6 +969,8 @@ func (m *Input) encode(w *writer) {
 	}
 	if w.protoVersion() >= versionOrderedIME {
 		w.bool(m.ConsumedByIME)
+		w.bool(m.IMEInputSource)
+		w.str(m.ReplacedText)
 		w.u64(m.IMESeq)
 	}
 }
@@ -988,6 +996,8 @@ func (m *Input) decode(r *reader) {
 	}
 	if r.protoVersion() >= versionOrderedIME {
 		m.ConsumedByIME = r.bool()
+		m.IMEInputSource = r.bool()
+		m.ReplacedText = r.str()
 		m.IMESeq = r.u64()
 	}
 }

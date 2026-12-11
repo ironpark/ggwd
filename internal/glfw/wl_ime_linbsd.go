@@ -303,16 +303,20 @@ func wlIMEApplyDone(ime *wlIMEState, serial uint32) (resync bool) {
 		start, end := 0, 0
 		lo, hi := len(w.native.before), 0
 		hasEffectiveDelete := false
+		var replacedText string
 		if hasDelete {
 			lo, hi = wlSnapDeleteSurrounding(w.native.before, w.native.after, delBefore, delAfter)
 			start = -(len(w.native.before) - lo)
 			end = hi
 			hasEffectiveDelete = start != 0 || end != 0
+			if hasEffectiveDelete {
+				replacedText = w.native.before[lo:] + w.native.after[:hi]
+			}
 		}
 
 		if f := w.native.text; f != nil && (hasEffectiveDelete || hasCommit) {
 			w.emit(func(pass bool) {
-				f(commit, start, end, hasEffectiveDelete, pass, w.nextIMESeq())
+				f(commit, start, end, hasEffectiveDelete, pass, replacedText, w.nextIMESeq())
 			})
 		} else if hasCommit {
 			for _, r := range commit {
