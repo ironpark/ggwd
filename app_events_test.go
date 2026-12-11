@@ -19,16 +19,16 @@ func (w eventTestWindow) Handle() any { return w.public }
 func TestNativeEventsKeepWindowAndOffsets(t *testing.T) {
 	a, b := new(Window), new(Window)
 	wa, wb := eventTestWindow{public: a}, eventTestWindow{public: b}
-	comp := eventFromUI(ui.CompositionEvent{Window: wa, Text: "한😀", Start: 3, End: 7}).(CompositionEvent)
-	if comp.Window != a || comp.Text != "한😀" || comp.Start != 3 || comp.End != 7 || comp.Done || comp.Replacement != nil {
+	comp := eventFromUI(ui.CompositionEvent{Window: wa, Text: "한😀", Start: 3, End: 7, Seq: 11}).(CompositionEvent)
+	if comp.Window != a || comp.Text != "한😀" || comp.Start != 3 || comp.End != 7 || comp.Done || comp.Replacement != nil || comp.Seq != 11 {
 		t.Fatalf("composition: %+v", comp)
 	}
-	compRepl := eventFromUI(ui.CompositionEvent{Window: wa, Text: "매", Start: 3, End: 3, HasReplacement: true, ReplacementStart: -3, ReplacementEnd: 0}).(CompositionEvent)
-	if compRepl.Replacement == nil || *compRepl.Replacement != (TextRange{Start: -3, End: 0}) {
+	compRepl := eventFromUI(ui.CompositionEvent{Window: wa, Text: "매", Start: 3, End: 3, HasReplacement: true, ReplacementStart: -3, ReplacementEnd: 0, Seq: 12}).(CompositionEvent)
+	if compRepl.Replacement == nil || *compRepl.Replacement != (TextRange{Start: -3, End: 0}) || compRepl.Seq != 12 {
 		t.Fatalf("composition with replacement: %+v", compRepl)
 	}
-	text := eventFromUI(ui.TextEvent{Window: wb, Text: "é", HasReplacement: true, ReplacementStart: -1, ReplacementEnd: 0}).(TextEvent)
-	if text.Window != b || text.Replacement == nil || *text.Replacement != (TextRange{Start: -1, End: 0}) {
+	text := eventFromUI(ui.TextEvent{Window: wb, Text: "é", HasReplacement: true, ReplacementStart: -1, ReplacementEnd: 0, Seq: 13}).(TextEvent)
+	if text.Window != b || text.Replacement == nil || *text.Replacement != (TextRange{Start: -1, End: 0}) || text.Seq != 13 {
 		t.Fatalf("text: %+v", text)
 	}
 	if plain := eventFromUI(ui.TextEvent{Window: wb, Text: "a"}).(TextEvent); plain.Replacement != nil {
@@ -38,8 +38,8 @@ func TestNativeEventsKeepWindowAndOffsets(t *testing.T) {
 	if drag.Window != a || drag.Phase != DragMoved || drag.X != 12.5 || drag.Y != 30 {
 		t.Fatalf("drag: %+v", drag)
 	}
-	key := eventFromUI(ui.KeyEvent{Window: wb, Key: ui.KeyA, Pressed: true, Modifiers: ui.KeyModifiers{Meta: true}}).(KeyEvent)
-	if key.Window != b || !key.Modifiers.Meta || key.Modifiers.Ctrl {
+	key := eventFromUI(ui.KeyEvent{Window: wb, Key: ui.KeyA, Pressed: true, Modifiers: ui.KeyModifiers{Meta: true}, ConsumedByIME: true}).(KeyEvent)
+	if key.Window != b || !key.Modifiers.Meta || key.Modifiers.Ctrl || !key.ConsumedByIME {
 		t.Fatalf("key: %+v", key)
 	}
 	click := eventFromUI(ui.MouseButtonEvent{Window: wa, Pressed: true, Modifiers: ui.KeyModifiers{Shift: true}}).(MouseButtonEvent)

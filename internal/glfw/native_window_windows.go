@@ -112,7 +112,7 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 			w.inputComposition("", 0, 0, true)
 			if text != "" {
 				if w.native.text != nil {
-					w.native.text(text, 0, 0, false, false)
+					w.native.text(text, 0, 0, false, false, w.nextIMESeq())
 				} else {
 					for _, r := range text {
 						w.inputChar(r, getKeyMods(), true)
@@ -153,6 +153,8 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 }
 
 func (w *Window) platformMouseDownEvent() uintptr { return 0 }
+
+func (w *Window) platformResetTextInput() {}
 
 func (w *Window) platformCancelMousePress() {
 	_ = _ReleaseCapture()

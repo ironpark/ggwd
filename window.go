@@ -359,6 +359,17 @@ func (w *Window) SetCursorMode(mode CursorMode) {
 // loses focus, not on each composition commit.
 func (w *Window) SetTextInputEnabled(enabled bool) { w.ui.SetTextInputEnabled(enabled) }
 
+// SetTextInputOrdered enables chronological IME event ordering on supported backends:
+// native CompositionEvent and TextEvent callbacks are delivered ahead of the triggering
+// KeyEvent(Press), and KeyEvent.ConsumedByIME is populated. The default is false for
+// backwards compatibility.
+func (w *Window) SetTextInputOrdered(ordered bool) { w.ui.SetTextInputOrdered(ordered) }
+
+// ResetTextInput cancels any active native IME composition on the platform main thread.
+// When upToSeq is non-zero and the main thread has already generated a newer IME event
+// (Seq > upToSeq), the reset is skipped so newly started input is preserved.
+func (w *Window) ResetTextInput(upToSeq uint64) { w.ui.ResetTextInput(upToSeq) }
+
 // SetTextInputRect positions the IME candidate panel at the caret rectangle in
 // the client area. It has no effect in the browser.
 func (w *Window) SetTextInputRect(x, y, width, height float64) {
@@ -369,3 +380,11 @@ func (w *Window) SetTextInputRect(x, y, width, height float64) {
 // for native IME replacement ranges ([TextEvent.Replacement]). Update it when the
 // caret or text changes.
 func (w *Window) SetTextInputContext(before, after string) { w.ui.SetTextInputContext(before, after) }
+
+// SetTextInputContextAt supplies the text before and after the editable selection
+// along with the IME sequence number seq that the snapshot reflects. If the main
+// thread has already advanced beyond seq (seq < current IME Seq), the stale snapshot
+// is ignored.
+func (w *Window) SetTextInputContextAt(before, after string, seq uint64) {
+	w.ui.SetTextInputContextAt(before, after, seq)
+}

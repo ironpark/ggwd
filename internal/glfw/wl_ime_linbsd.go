@@ -312,7 +312,7 @@ func wlIMEApplyDone(ime *wlIMEState, serial uint32) (resync bool) {
 
 		if f := w.native.text; f != nil && (hasEffectiveDelete || hasCommit) {
 			w.emit(func(pass bool) {
-				f(commit, start, end, hasEffectiveDelete, pass)
+				f(commit, start, end, hasEffectiveDelete, pass, w.nextIMESeq())
 			})
 		} else if hasCommit {
 			for _, r := range commit {

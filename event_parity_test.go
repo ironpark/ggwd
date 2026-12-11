@@ -175,6 +175,8 @@ func TestEventConversionKeepsFields(t *testing.T) {
 				f.SetBool(true)
 			case f.CanInt():
 				f.SetInt(1)
+			case f.CanUint():
+				f.SetUint(1)
 			case f.CanFloat():
 				f.SetFloat(1.5)
 			case f.Kind() == reflect.Struct:

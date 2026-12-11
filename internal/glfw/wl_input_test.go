@@ -117,10 +117,10 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 	var texts []textEvt
 	var ximCommits []string
 
-	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool) {
+	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool, _ uint64) {
 		comps = append(comps, compEvt{text, start, end, done})
 	})
-	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool) {
+	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, _ uint64) {
 		texts = append(texts, textEvt{text, start, end, replacement, passthrough})
 	})
 	w.platform.textInputCallback = func(_ *Window, text string) {
@@ -162,7 +162,7 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 	// 3. Syllable split: commit "한" + new preedit "ㄱ" in a single done.
 	// Order MUST be: clear prior preedit -> commit "한" -> set new preedit "ㄱ".
 	var order []string
-	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool) {
+	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool, _ uint64) {
 		if done {
 			order = append(order, "comp:done")
 		} else {
@@ -170,7 +170,7 @@ func TestWLIMEDoneStateTransitionsHangulAndDelete(t *testing.T) {
 		}
 		comps = append(comps, compEvt{text, start, end, done})
 	})
-	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool) {
+	w.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, _ uint64) {
 		order = append(order, "text:"+text)
 		texts = append(texts, textEvt{text, start, end, replacement, passthrough})
 	})
@@ -301,7 +301,7 @@ func TestWLKeyRepeatTimeoutAndDispatch(t *testing.T) {
 	w.keys[KeyA] = Press
 
 	var keyActions []Action
-	w.callbacks.key = func(_ *Window, key Key, scancode int, action Action, mods ModifierKey) {
+	w.callbacks.key = func(_ *Window, key Key, scancode int, action Action, mods ModifierKey, _ bool) {
 		if key == KeyA {
 			keyActions = append(keyActions, action)
 		}

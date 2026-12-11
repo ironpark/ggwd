@@ -20,6 +20,7 @@ func (w *Window) platformEnableDrag() error { return nil }
 
 func (w *Window) platformSetTextInputEnabled(enabled bool) {
 	if !enabled {
+		w.native.imeMouseButtons = 0
 		// Read super's inputContext directly because our overridden
 		// inputContext already returns nil while textEnabled is false.
 		if ctx := w.platform.view.SendSuper(sel_inputContext); ctx != 0 {
@@ -36,6 +37,73 @@ func (w *Window) platformSetTextInputEnabled(enabled bool) {
 			}
 			ctx.Send(sel_invalidateCharacterCoordinates)
 		}
+	}
+}
+
+func (w *Window) platformResetTextInput() {
+	if w.platform.view == 0 {
+		return
+	}
+	wasComposing := w.native.composing
+	w.native.discardingIME = true
+	var ctx objc.ID
+	if w.native.textEnabled {
+		ctx = w.platform.view.Send(sel_inputContext)
+	} else {
+		ctx = w.platform.view.SendSuper(sel_inputContext)
+	}
+	if ctx != 0 {
+		ctx.Send(sel_discardMarkedText)
+		ctx.Send(sel_invalidateCharacterCoordinates)
+		if w.native.resetNeedsReactivate && w.native.textEnabled {
+			ctx.Send(sel_deactivate)
+			if byte(cocoa.MsgSend0(w.platform.object, sel_isKeyWindow)) != 0 {
+				ctx.Send(sel_activate)
+			}
+		}
+	}
+	w.platform.view.Send(sel_unmarkText)
+	w.native.discardingIME = false
+	if wasComposing {
+		w.inputComposition("", 0, 0, true)
+	}
+}
+
+// classifyIMEKey decides whether a native keyDown event was consumed by the IME.
+func classifyIMEKey(doCommand, handled, producedIME, wasComposing, stillComposing bool) bool {
+	return !doCommand && (handled || producedIME)
+}
+
+func (w *Window) hasMarkedText() bool {
+	return w.platform.markedText != 0 && cocoa.Send[uintptr](w.platform.markedText, sel_length) > 0
+}
+
+func (w *Window) commitOrDiscardMarkedForShortcut() {
+	marked := w.markedString()
+	wasComposing := w.native.composing
+	w.native.discardingIME = true
+	if ctx := w.platform.view.Send(sel_inputContext); ctx != 0 {
+		ctx.Send(sel_discardMarkedText)
+		ctx.Send(sel_invalidateCharacterCoordinates)
+	} else if ctx := w.platform.view.SendSuper(sel_inputContext); ctx != 0 {
+		ctx.Send(sel_discardMarkedText)
+		ctx.Send(sel_invalidateCharacterCoordinates)
+	}
+	if w.platform.markedText != 0 {
+		w.platform.markedText.Send(sel_release)
+		w.platform.markedText = 0
+	}
+	w.native.selectionStart, w.native.selectionEnd = 0, 0
+	w.native.composing = false
+	w.native.discardingIME = false
+
+	if marked != "" && w.native.textEnabled && w.native.text != nil {
+		w.native.text(marked, 0, 0, false, false, w.nextIMESeq())
+		w.native.before += marked
+		return
+	}
+	if wasComposing {
+		w.inputComposition("", 0, 0, true)
 	}
 }
 
@@ -294,9 +362,14 @@ func (w *Window) insertNativeText(text string, replacement nsRange) {
 	before, after := w.native.before, w.native.after
 	marked := w.markedString()
 	start, end, replace := nativeReplacementOffsets(before, marked, after, replacement)
-	w.platform.view.Send(sel_unmarkText)
-	f := w.native.text
-	w.emit(func(pass bool) { f(text, start, end, replace, pass) })
+	if w.native.ordered && w.native.orderedTx == nil {
+		w.native.committingText = true
+		w.platform.view.Send(sel_unmarkText)
+		w.native.committingText = false
+	} else {
+		w.platform.view.Send(sel_unmarkText)
+	}
+	w.emitNativeText(text, start, end, replace)
 	// AppKit can issue a commit and the next marked text in a single key event.
 	// Keep its surrounding-text view current before the app drains the events.
 	if replace {
@@ -334,9 +407,69 @@ func (w *Window) platformMouseDownEvent() uintptr {
 
 func (w *Window) platformCancelMousePress() {
 	w.clearMouseDown()
+	w.native.imeMouseButtons = 0
 	for i := MouseButton(0); i <= MouseButtonLast; i++ {
 		w.mouseButtons[i] = Release
 	}
+}
+
+func (w *Window) handleCocoaMouseDown(self, event objc.ID, button MouseButton) {
+	if w.native.ordered && w.native.textEnabled {
+		if ctx := self.Send(sel_inputContext); ctx != 0 {
+			tx := w.beginKeyTransaction()
+			handled := cocoa.Send[bool](ctx, sel_handleEvent, event)
+			res := w.endKeyTransaction(tx, handled)
+			w.flushIMEEvents(res)
+			if handled {
+				if button >= 0 && button <= MouseButtonLast {
+					w.native.imeMouseButtons |= 1 << uint(button)
+				}
+				return
+			}
+		}
+		if button >= 0 && button <= MouseButtonLast {
+			w.native.imeMouseButtons &^= 1 << uint(button)
+		}
+	}
+	if button == MouseButton1 {
+		w.noteMouseDown(event)
+	}
+	flags := uintptr(event.Send(sel_modifierFlags))
+	w.inputMouseClick(button, Press, translateFlags(flags))
+}
+
+func (w *Window) handleCocoaMouseDragged(self, event objc.ID, button MouseButton) {
+	if button >= 0 && button <= MouseButtonLast && w.native.imeMouseButtons&(1<<uint(button)) != 0 {
+		if ctx := self.Send(sel_inputContext); ctx != 0 {
+			tx := w.beginKeyTransaction()
+			_ = cocoa.Send[bool](ctx, sel_handleEvent, event)
+			res := w.endKeyTransaction(tx, true)
+			w.flushIMEEvents(res)
+		}
+		return
+	}
+	if button == MouseButton1 {
+		w.noteMouseDown(event)
+	}
+	handleMouseMoved(w, event)
+}
+
+func (w *Window) handleCocoaMouseUp(self, event objc.ID, button MouseButton) {
+	if button >= 0 && button <= MouseButtonLast && w.native.imeMouseButtons&(1<<uint(button)) != 0 {
+		w.native.imeMouseButtons &^= 1 << uint(button)
+		if ctx := self.Send(sel_inputContext); ctx != 0 {
+			tx := w.beginKeyTransaction()
+			_ = cocoa.Send[bool](ctx, sel_handleEvent, event)
+			res := w.endKeyTransaction(tx, true)
+			w.flushIMEEvents(res)
+		}
+		return
+	}
+	if button == MouseButton1 {
+		w.clearMouseDown()
+	}
+	flags := uintptr(event.Send(sel_modifierFlags))
+	w.inputMouseClick(button, Release, translateFlags(flags))
 }
 
 func (w *Window) platformExportWaylandHandle() (string, func()) { return "", func() {} }

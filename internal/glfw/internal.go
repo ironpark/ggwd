@@ -122,7 +122,7 @@ type (
 	CursorPosCallback       func(w *Window, xpos float64, ypos float64, mods ModifierKey)
 	CursorEnterCallback     func(w *Window, entered bool)
 	ScrollCallback          func(w *Window, xoff float64, yoff float64, line float64, mods ModifierKey, phase ScrollPhase, precise bool)
-	KeyCallback             func(w *Window, key Key, scancode int, action Action, mods ModifierKey)
+	KeyCallback             func(w *Window, key Key, scancode int, action Action, mods ModifierKey, consumedByIME bool)
 	CharCallback            func(w *Window, char rune)
 	CharModsCallback        func(w *Window, char rune, mods ModifierKey)
 	DropCallback            func(w *Window, names []string)

@@ -25,6 +25,14 @@ func (w *appWindow) SetTextInputEnabled(enabled bool) {
 	w.withNativeWindow(func(n *glfw.Window) { n.SetTextInputEnabled(enabled) })
 }
 
+func (w *appWindow) SetTextInputOrdered(ordered bool) {
+	w.withNativeWindow(func(n *glfw.Window) { n.SetTextInputOrdered(ordered) })
+}
+
+func (w *appWindow) ResetTextInput(upToSeq uint64) {
+	w.withNativeWindow(func(n *glfw.Window) { n.ResetTextInput(upToSeq) })
+}
+
 func (w *appWindow) SetTextInputRect(x, y, width, height float64) {
 	w.withNativeWindow(func(n *glfw.Window) {
 		m, _ := w.backend.currentMonitor()
@@ -112,13 +120,13 @@ func (w *appWindow) ActivateWithToken(token string) bool {
 func (u *glfwBackend) registerNativeCallbacks() error {
 	aw := u.appWindow()
 	u.window.SetTextInputEnabled(true)
-	u.window.SetTextCallback(func(text string, start, end int, replacement, passthrough bool) {
-		u.ui.pushEvent(TextEvent{Window: aw, Text: text, ReplacementStart: start, ReplacementEnd: end, HasReplacement: replacement, Passthrough: passthrough})
+	u.window.SetTextCallback(func(text string, start, end int, replacement, passthrough bool, seq uint64) {
+		u.ui.pushEvent(TextEvent{Window: aw, Text: text, ReplacementStart: start, ReplacementEnd: end, HasReplacement: replacement, Passthrough: passthrough, Seq: seq})
 		aw.RequestFrame()
 	})
-	u.window.SetCompositionCallback(func(text string, start, end, replStart, replEnd int, replacement, done bool) {
+	u.window.SetCompositionCallback(func(text string, start, end, replStart, replEnd int, replacement, done bool, seq uint64) {
 		u.ui.pushEvent(CompositionEvent{Window: aw, Text: text, Start: start, End: end,
-			ReplacementStart: replStart, ReplacementEnd: replEnd, HasReplacement: replacement, Done: done})
+			ReplacementStart: replStart, ReplacementEnd: replEnd, HasReplacement: replacement, Done: done, Seq: seq})
 		// Posting an empty event also wakes a native wait that is servicing a
 		// synchronous callback (notably OLE) without returning a queued message.
 		aw.RequestFrame()
@@ -141,4 +149,8 @@ func (u *glfwBackend) registerNativeCallbacks() error {
 
 func (w *appWindow) SetTextInputContext(before, after string) {
 	w.withNativeWindow(func(n *glfw.Window) { n.SetTextInputContext(before, after) })
+}
+
+func (w *appWindow) SetTextInputContextAt(before, after string, seq uint64) {
+	w.withNativeWindow(func(n *glfw.Window) { n.SetTextInputContextAt(before, after, seq) })
 }

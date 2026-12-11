@@ -15,7 +15,7 @@ func TestPreeditIsTheWindowsComposition(t *testing.T) {
 		done       bool
 	}
 	var got []comp
-	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool) {
+	w.SetCompositionCallback(func(text string, start, end, _, _ int, _, done bool, _ uint64) {
 		got = append(got, comp{text, start, end, done})
 	})
 	w.inputPreedit() // nothing composed: no composition to end
@@ -49,7 +49,7 @@ func TestX11EmitXIMTextDropsDiscardedAndDeliversAtomically(t *testing.T) {
 	w := &Window{native: newNativeWindowState()}
 	var nativeTexts []string
 	var charRunes []rune
-	w.SetTextCallback(func(text string, _, _ int, _, _ bool) {
+	w.SetTextCallback(func(text string, _, _ int, _, _ bool, _ uint64) {
 		nativeTexts = append(nativeTexts, text)
 	})
 	w.callbacks.character = func(_ *Window, char rune) {

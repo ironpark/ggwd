@@ -505,6 +505,7 @@ var (
 	sel_registerForDraggedTypes       = objc.RegisterName("registerForDraggedTypes:")
 
 	// Text input selectors
+	sel_handleEvent                                     = objc.RegisterName("handleEvent:")
 	sel_interpretKeyEvents                              = objc.RegisterName("interpretKeyEvents:")
 	sel_hasMarkedText                                   = objc.RegisterName("hasMarkedText")
 	sel_markedRange                                     = objc.RegisterName("markedRange")

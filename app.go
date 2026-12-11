@@ -99,19 +99,19 @@ func eventFromUI(ev ui.Event) Event {
 	case ui.ClosedEvent:
 		return ClosedEvent{Window: windowFromUI(ev.Window)}
 	case ui.KeyEvent:
-		return KeyEvent{Window: windowFromUI(ev.Window), Key: Key(ev.Key), Pressed: ev.Pressed, Repeat: ev.Repeat, Modifiers: Mods(ev.Modifiers)}
+		return KeyEvent{Window: windowFromUI(ev.Window), Key: Key(ev.Key), Pressed: ev.Pressed, Repeat: ev.Repeat, Modifiers: Mods(ev.Modifiers), ConsumedByIME: ev.ConsumedByIME}
 	case ui.TextEvent:
 		var r *TextRange
 		if ev.HasReplacement {
 			r = &TextRange{Start: ev.ReplacementStart, End: ev.ReplacementEnd}
 		}
-		return TextEvent{Window: windowFromUI(ev.Window), Text: ev.Text, Replacement: r, Passthrough: ev.Passthrough}
+		return TextEvent{Window: windowFromUI(ev.Window), Text: ev.Text, Replacement: r, Passthrough: ev.Passthrough, Seq: ev.Seq}
 	case ui.CompositionEvent:
 		var r *TextRange
 		if ev.HasReplacement {
 			r = &TextRange{Start: ev.ReplacementStart, End: ev.ReplacementEnd}
 		}
-		return CompositionEvent{Window: windowFromUI(ev.Window), Text: ev.Text, Start: ev.Start, End: ev.End, Replacement: r, Done: ev.Done}
+		return CompositionEvent{Window: windowFromUI(ev.Window), Text: ev.Text, Start: ev.Start, End: ev.End, Replacement: r, Done: ev.Done, Seq: ev.Seq}
 	case ui.DragEvent:
 		return DragEvent{Window: windowFromUI(ev.Window), Phase: DragPhase(ev.Phase), X: ev.X, Y: ev.Y, Files: ev.Files}
 	case ui.MouseMoveEvent:

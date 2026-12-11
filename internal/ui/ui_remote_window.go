@@ -267,8 +267,16 @@ func (w *remoteWindow) SetTextInputEnabled(enabled bool) {
 	w.setTextInput(func(t *remote.TextInput) { t.Enabled = enabled })
 }
 
+func (w *remoteWindow) SetTextInputOrdered(bool) {}
+
+func (w *remoteWindow) ResetTextInput(uint64) {}
+
 func (w *remoteWindow) SetTextInputContext(before, after string) {
 	w.setTextInput(func(t *remote.TextInput) { t.Before, t.After = before, after })
+}
+
+func (w *remoteWindow) SetTextInputContextAt(before, after string, _ uint64) {
+	w.SetTextInputContext(before, after)
 }
 
 func (w *remoteWindow) SetTextInputRect(x, y, width, height float64) {

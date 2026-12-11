@@ -17,6 +17,10 @@ import (
 const stick = 3
 
 func (w *Window) inputKey(key Key, scancode int, action Action, mods ModifierKey) {
+	w.inputKeyEx(key, scancode, action, mods, false)
+}
+
+func (w *Window) inputKeyEx(key Key, scancode int, action Action, mods ModifierKey, consumedByIME bool) {
 	if key >= 0 && key <= KeyLast {
 		var repeated bool
 
@@ -44,7 +48,7 @@ func (w *Window) inputKey(key Key, scancode int, action Action, mods ModifierKey
 	}
 
 	if w.callbacks.key != nil {
-		w.callbacks.key(w, key, scancode, action, mods)
+		w.callbacks.key(w, key, scancode, action, mods, consumedByIME)
 	}
 }
 

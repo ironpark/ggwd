@@ -36,17 +36,18 @@ func glfwModifiers(mods glfw.ModifierKey) KeyModifiers {
 func (u *glfwBackend) registerInputCallbacks() error {
 	aw := u.appWindow()
 
-	if _, err := u.window.SetKeyCallback(func(w *glfw.Window, key glfw.Key, scancode int, action glfw.Action, mods glfw.ModifierKey) {
+	if _, err := u.window.SetKeyCallback(func(w *glfw.Window, key glfw.Key, scancode int, action glfw.Action, mods glfw.ModifierKey, consumedByIME bool) {
 		uk, ok := glfwKeyToUIKey[key]
 		if !ok {
 			return
 		}
 		u.ui.pushEvent(KeyEvent{
-			Window:    aw,
-			Key:       uk,
-			Pressed:   action != glfw.Release,
-			Repeat:    action == glfw.Repeat,
-			Modifiers: glfwModifiers(mods),
+			Window:        aw,
+			Key:           uk,
+			Pressed:       action != glfw.Release,
+			Repeat:        action == glfw.Repeat,
+			Modifiers:     glfwModifiers(mods),
+			ConsumedByIME: consumedByIME,
 		})
 	}); err != nil {
 		return err

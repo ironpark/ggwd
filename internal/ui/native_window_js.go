@@ -4,6 +4,8 @@
 package ui
 
 func (w *jsWindow) SetTextInputEnabled(bool)                                            {}
+func (w *jsWindow) SetTextInputOrdered(bool)                                            {}
+func (w *jsWindow) ResetTextInput(uint64)                                               {}
 func (w *jsWindow) SetTextInputRect(x, y, width, height float64)                        {}
 func (w *jsWindow) AccessibilityView() uintptr                                          { return 0 }
 func (w *jsWindow) SetAccessibilityHandlers(func() uintptr, func(x, y float64) uintptr) {}
@@ -14,4 +16,5 @@ func (w *jsWindow) ExportWaylandHandle() (string, func())                       
 func (w *jsWindow) StartWaylandDrag([]DragOffer, func(bool)) error                      { return ErrDragUnsupported }
 func (w *jsWindow) ActivateWithToken(string) bool                                       { return false }
 
-func (w *jsWindow) SetTextInputContext(before, after string) {}
+func (w *jsWindow) SetTextInputContext(before, after string)               {}
+func (w *jsWindow) SetTextInputContextAt(before, after string, seq uint64) {}

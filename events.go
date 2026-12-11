@@ -148,13 +148,15 @@ type ClosedEvent struct {
 }
 
 // KeyEvent reports a key press or release. Repeat is set for the presses the OS generates while
-// the key is held.
+// the key is held. ConsumedByIME is set when ordered text input is enabled (see
+// [Window.SetTextInputOrdered]) and the native IME consumed the key press.
 type KeyEvent struct {
-	Window    *Window
-	Key       Key
-	Pressed   bool
-	Repeat    bool
-	Modifiers Mods
+	Window        *Window
+	Key           Key
+	Pressed       bool
+	Repeat        bool
+	Modifiers     Mods
+	ConsumedByIME bool
 }
 
 // TextEvent carries the characters the user typed.
@@ -169,6 +171,8 @@ type TextEvent struct {
 	// the macOS Korean IME commits the syllable it holds as Enter is
 	// pressed, and Enter is still for the app.
 	Passthrough bool
+	// Seq is the monotonically increasing main-thread IME event sequence number.
+	Seq uint64
 }
 
 // TextRange is a range of text around the caret, in UTF-8 byte offsets relative to the caret in
@@ -188,6 +192,8 @@ type CompositionEvent struct {
 	// (for example reconversion or setMarkedText with a replacementRange), and nil otherwise.
 	Replacement *TextRange
 	Done        bool
+	// Seq is the monotonically increasing main-thread IME event sequence number.
+	Seq uint64
 }
 
 // DragPhase identifies a stage of a file drag before or after the drop.

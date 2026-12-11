@@ -354,9 +354,7 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					window.noteMouseDown(event)
-					flags := uintptr(event.Send(sel_modifierFlags))
-					window.inputMouseClick(MouseButton1, Press, translateFlags(flags))
+					window.handleCocoaMouseDown(self, event, MouseButton1)
 				},
 			},
 			{
@@ -366,9 +364,7 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					window.clearMouseDown()
-					flags := uintptr(event.Send(sel_modifierFlags))
-					window.inputMouseClick(MouseButton1, Release, translateFlags(flags))
+					window.handleCocoaMouseUp(self, event, MouseButton1)
 				},
 			},
 			{
@@ -378,8 +374,7 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					flags := uintptr(event.Send(sel_modifierFlags))
-					window.inputMouseClick(MouseButton2, Press, translateFlags(flags))
+					window.handleCocoaMouseDown(self, event, MouseButton2)
 				},
 			},
 			{
@@ -389,8 +384,7 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					flags := uintptr(event.Send(sel_modifierFlags))
-					window.inputMouseClick(MouseButton2, Release, translateFlags(flags))
+					window.handleCocoaMouseUp(self, event, MouseButton2)
 				},
 			},
 			{
@@ -400,9 +394,8 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					flags := uintptr(event.Send(sel_modifierFlags))
 					button := MouseButton(int(event.Send(sel_buttonNumber)))
-					window.inputMouseClick(button, Press, translateFlags(flags))
+					window.handleCocoaMouseDown(self, event, button)
 				},
 			},
 			{
@@ -412,9 +405,8 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					flags := uintptr(event.Send(sel_modifierFlags))
 					button := MouseButton(int(event.Send(sel_buttonNumber)))
-					window.inputMouseClick(button, Release, translateFlags(flags))
+					window.handleCocoaMouseUp(self, event, button)
 				},
 			},
 			// Mouse move events.
@@ -435,8 +427,7 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					window.noteMouseDown(event)
-					handleMouseMoved(window, event)
+					window.handleCocoaMouseDragged(self, event, MouseButton1)
 				},
 			},
 			{
@@ -446,7 +437,7 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					handleMouseMoved(window, event)
+					window.handleCocoaMouseDragged(self, event, MouseButton2)
 				},
 			},
 			{
@@ -456,7 +447,8 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
-					handleMouseMoved(window, event)
+					button := MouseButton(int(event.Send(sel_buttonNumber)))
+					window.handleCocoaMouseDragged(self, event, button)
 				},
 			},
 			{
@@ -498,18 +490,51 @@ func registerGLFWClasses() error {
 					flags := uintptr(event.Send(sel_modifierFlags))
 					mods := translateFlags(flags)
 
-					window.inputKey(key, int(keyCode), Press, mods)
+					if !window.native.ordered {
+						window.inputKey(key, int(keyCode), Press, mods)
 
-					// Interpret key events for text input.
-					eventArray := objc.ID(class_NSArray).Send(sel_arrayWithObject, event)
-					if window.native.textEnabled {
-						window.interpretKey(func() { self.Send(sel_interpretKeyEvents, eventArray) })
-					} else {
-						// Disabling composition does not disable committed characters.
-						// A field can gain focus in the same event batch as its first key.
-						characters := cocoa.NSString{ID: event.Send(sel_characters)}
-						window.inputCharacters(characters.String(), mods, mods&(ModSuper|ModControl) == 0)
+						// Interpret key events for text input.
+						eventArray := objc.ID(class_NSArray).Send(sel_arrayWithObject, event)
+						if window.native.textEnabled {
+							window.interpretKey(func() { self.Send(sel_interpretKeyEvents, eventArray) })
+						} else {
+							// Disabling composition does not disable committed characters.
+							// A field can gain focus in the same event batch as its first key.
+							characters := cocoa.NSString{ID: event.Send(sel_characters)}
+							window.inputCharacters(characters.String(), mods, mods&(ModSuper|ModControl) == 0)
+						}
+						return
 					}
+
+					hasMarked := window.native.textEnabled && window.hasMarkedText()
+					// Commit/clean up marked text before Cmd shortcuts so no stale preedit remains.
+					if hasMarked && mods&ModSuper != 0 {
+						window.commitOrDiscardMarkedForShortcut()
+						window.inputKeyEx(key, int(keyCode), Press, mods, false)
+						return
+					}
+
+					// While composing, deliver Ctrl chords (e.g., Japanese IME Ctrl+J/K/L/H/P/N)
+					// to the IME first.
+					useIME := window.native.textEnabled && (hasMarked || mods&(ModControl|ModSuper) == 0)
+					if !useIME {
+						window.inputKeyEx(key, int(keyCode), Press, mods, false)
+						if !window.native.textEnabled {
+							characters := cocoa.NSString{ID: event.Send(sel_characters)}
+							window.inputCharacters(characters.String(), mods, mods&(ModSuper|ModControl) == 0)
+						}
+						return
+					}
+
+					tx := window.beginKeyTransaction()
+					handled := false
+					if ctx := self.Send(sel_inputContext); ctx != 0 {
+						handled = cocoa.Send[bool](ctx, sel_handleEvent, event)
+					}
+					res := window.endKeyTransaction(tx, handled)
+					window.flushIMEEvents(res)
+					consumedByIME := classifyIMEKey(res.doCommand, res.handled, res.producedIME, res.wasComposing, window.native.composing)
+					window.inputKeyEx(key, int(keyCode), Press, mods, consumedByIME)
 				},
 			},
 			{
@@ -810,6 +835,15 @@ func registerGLFWClasses() error {
 					if window == nil {
 						return
 					}
+					if window.native.discardingIME {
+						if window.platform.markedText != 0 {
+							window.platform.markedText.Send(sel_release)
+							window.platform.markedText = 0
+						}
+						window.native.selectionStart, window.native.selectionEnd = 0, 0
+						window.native.composing = false
+						return
+					}
 					window.setNativeMarkedText(str, selected, replacement)
 				},
 			},
@@ -825,8 +859,16 @@ func registerGLFWClasses() error {
 						window.platform.markedText = 0
 					}
 					window.native.selectionStart, window.native.selectionEnd = 0, 0
+					if window.native.discardingIME || window.native.committingText {
+						window.native.composing = false
+						return
+					}
 					if window.native.composing {
-						window.inputComposition("", 0, 0, true)
+						if window.native.ordered {
+							window.inputUnmarkComposition()
+						} else {
+							window.inputComposition("", 0, 0, true)
+						}
 					}
 				},
 			},
@@ -863,7 +905,7 @@ func registerGLFWClasses() error {
 				Cmd: sel_insertText_replacementRange,
 				Fn: func(self objc.ID, _ objc.SEL, text objc.ID, replacement nsRange) {
 					window := getGoWindow(self)
-					if window == nil {
+					if window == nil || window.native.discardingIME {
 						return
 					}
 					nsApp := objc.ID(class_NSApplication).Send(sel_sharedApplication)
@@ -931,7 +973,11 @@ func registerGLFWClasses() error {
 					// already reported; the text interpreted with it did
 					// not consume it.
 					if w := getGoWindow(self); w != nil {
-						w.native.keyCommand = true
+						if w.native.orderedTx != nil {
+							w.native.orderedTx.doCommand = true
+						} else {
+							w.native.keyCommand = true
+						}
 					}
 				},
 			},

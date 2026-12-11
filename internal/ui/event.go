@@ -106,7 +106,10 @@ type AppWindow interface {
 	// WaylandSurface is the window's wl_surface* on Wayland, or 0 elsewhere.
 	WaylandSurface() uintptr
 	SetTextInputEnabled(bool)
+	SetTextInputOrdered(bool)
+	ResetTextInput(upToSeq uint64)
 	SetTextInputContext(before, after string)
+	SetTextInputContextAt(before, after string, seq uint64)
 	SetTextInputRect(x, y, width, height float64)
 	AccessibilityView() uintptr
 	SetAccessibilityHandlers(children func() uintptr, hitTest func(x, y float64) uintptr)
@@ -263,11 +266,12 @@ func (c CloseEvent) KeepOpen() {
 // KeyEvent reports a key press or release. Repeat is set for the presses the OS generates while
 // the key is held.
 type KeyEvent struct {
-	Window    AppWindow
-	Key       Key
-	Pressed   bool
-	Repeat    bool
-	Modifiers KeyModifiers
+	Window        AppWindow
+	Key           Key
+	Pressed       bool
+	Repeat        bool
+	Modifiers     KeyModifiers
+	ConsumedByIME bool
 }
 
 type KeyModifiers struct{ Shift, Ctrl, Alt, Meta bool }
@@ -279,6 +283,7 @@ type TextEvent struct {
 	ReplacementStart, ReplacementEnd int
 	HasReplacement                   bool
 	Passthrough                      bool
+	Seq                              uint64
 }
 
 type CompositionEvent struct {
@@ -288,6 +293,7 @@ type CompositionEvent struct {
 	ReplacementStart, ReplacementEnd int
 	HasReplacement                   bool
 	Done                             bool
+	Seq                              uint64
 }
 
 type DragEvent struct {
@@ -438,6 +444,15 @@ func (u *UserInterface) pushEvent(ev Event) {
 	u.eventsMu.Lock()
 	u.events = append(u.events, ev)
 	u.eventsMu.Unlock()
+}
+
+// DrainEvents returns and clears any queued events. Intended for internal tests.
+func (u *UserInterface) DrainEvents() []Event {
+	u.eventsMu.Lock()
+	events := u.events
+	u.events = nil
+	u.eventsMu.Unlock()
+	return events
 }
 
 // dispatchEvents hands the queued events to the app, in order. A window whose CloseEvent was not

@@ -22,6 +22,7 @@ func (w *Window) inputWindowFocus(focused bool) {
 	}
 
 	if !focused {
+		w.native.imeMouseButtons = 0
 		for key := Key(0); key <= KeyLast; key++ {
 			if w.keys[key] == Press {
 				scancode := platformGetKeyScancode(key)

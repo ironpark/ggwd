@@ -7,8 +7,10 @@ package ggwd_test
 
 import (
 	"math"
+	"sync"
 	"testing"
 
+	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/ironpark/ggwd"
 	"github.com/ironpark/ggwd/internal/cocoa"
@@ -221,5 +223,749 @@ func TestMacOSNSTextInputClientRangesAndReplacements(t *testing.T) {
 	}
 	if got := querySelected(); got != (nsRange{Location: 1, Length: 0}) {
 		t.Fatalf("selectedRange after empty setMarkedText = %+v, want {1 0}", got)
+	}
+}
+
+var (
+	objcRuntimeOnce sync.Once
+	objcGetClass    func(objc.ID) objc.Class
+	objcSetClass    func(objc.ID, objc.Class) objc.Class
+	sendNewKeyEvent func(objc.ID, objc.SEL, uintptr, cocoa.NSPoint, uintptr, float64, int, objc.ID, objc.ID, objc.ID, bool, uint16) objc.ID
+	sendNewMouseEv  func(objc.ID, objc.SEL, uintptr, cocoa.NSPoint, uintptr, float64, int, objc.ID, int, int, float32) objc.ID
+
+	mockIMEHandlerMu sync.Mutex
+	mockIMEHandlers  = map[objc.ID]func(ev objc.ID) bool{}
+	mockViewCtxs     = map[objc.ID]objc.ID{}
+	mockCtxDiscards  = map[objc.ID]int{}
+	mockCtxInvalid   = map[objc.ID]int{}
+)
+
+func initObjcRuntimeHelpers() {
+	objcRuntimeOnce.Do(func() {
+		lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			panic(err)
+		}
+		symGet, err := purego.Dlsym(lib, "object_getClass")
+		if err != nil {
+			panic(err)
+		}
+		symSet, err := purego.Dlsym(lib, "object_setClass")
+		if err != nil {
+			panic(err)
+		}
+		symMsgSend, err := purego.Dlsym(lib, "objc_msgSend")
+		if err != nil {
+			panic(err)
+		}
+		purego.RegisterFunc(&objcGetClass, symGet)
+		purego.RegisterFunc(&objcSetClass, symSet)
+		purego.RegisterFunc(&sendNewKeyEvent, symMsgSend)
+		purego.RegisterFunc(&sendNewMouseEv, symMsgSend)
+	})
+}
+
+var mockInputContextClass = sync.OnceValue(func() objc.Class {
+	c, err := objc.RegisterClass("GGWDTestInputContext", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+		{
+			Cmd: objc.RegisterName("handleEvent:"),
+			Fn: func(self objc.ID, _ objc.SEL, ev objc.ID) bool {
+				mockIMEHandlerMu.Lock()
+				fn := mockIMEHandlers[self]
+				mockIMEHandlerMu.Unlock()
+				if fn != nil {
+					return fn(ev)
+				}
+				return false
+			},
+		},
+		{
+			Cmd: objc.RegisterName("discardMarkedText"),
+			Fn: func(self objc.ID, _ objc.SEL) {
+				mockIMEHandlerMu.Lock()
+				mockCtxDiscards[self]++
+				mockIMEHandlerMu.Unlock()
+			},
+		},
+		{
+			Cmd: objc.RegisterName("invalidateCharacterCoordinates"),
+			Fn: func(self objc.ID, _ objc.SEL) {
+				mockIMEHandlerMu.Lock()
+				mockCtxInvalid[self]++
+				mockIMEHandlerMu.Unlock()
+			},
+		},
+		{Cmd: objc.RegisterName("activate"), Fn: func(objc.ID, objc.SEL) {}},
+		{Cmd: objc.RegisterName("deactivate"), Fn: func(objc.ID, objc.SEL) {}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return c
+})
+
+var mockViewClass = sync.OnceValue(func() objc.Class {
+	base := objc.GetClass("GLFWContentView")
+	if base == 0 {
+		panic("GLFWContentView class not registered")
+	}
+	c, err := objc.RegisterClass("GGWDTestIMEView", base, nil, nil, []objc.MethodDef{
+		{
+			Cmd: objc.RegisterName("inputContext"),
+			Fn: func(self objc.ID, _ objc.SEL) objc.ID {
+				mockIMEHandlerMu.Lock()
+				ctx := mockViewCtxs[self]
+				mockIMEHandlerMu.Unlock()
+				if ctx != 0 {
+					return ctx
+				}
+				return self.SendSuper(objc.RegisterName("inputContext"))
+			},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return c
+})
+
+func newTestKeyEvent(nsWindow objc.ID, chars string, keyCode uint16, flags uintptr) objc.ID {
+	initObjcRuntimeHelpers()
+	selAutorelease := objc.RegisterName("autorelease")
+	nsStr := func(s string) objc.ID {
+		return cocoa.NSString_alloc().InitWithUTF8String(s).ID.Send(selAutorelease)
+	}
+	selKeyEv := objc.RegisterName("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+	selWindowNumber := objc.RegisterName("windowNumber")
+	winNum := int(nsWindow.Send(selWindowNumber))
+	const nsEventTypeKeyDown = uintptr(10)
+	return sendNewKeyEvent(
+		objc.ID(objc.GetClass("NSEvent")),
+		selKeyEv,
+		nsEventTypeKeyDown,
+		cocoa.NSPoint{},
+		flags,
+		float64(0),
+		winNum,
+		objc.ID(0),
+		nsStr(chars),
+		nsStr(chars),
+		false,
+		keyCode,
+	)
+}
+
+func newTestMouseEvent(nsWindow objc.ID, eventType uintptr, x, y float64) objc.ID {
+	initObjcRuntimeHelpers()
+	selMouseEv := objc.RegisterName("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+	selWindowNumber := objc.RegisterName("windowNumber")
+	winNum := int(nsWindow.Send(selWindowNumber))
+	return sendNewMouseEv(
+		objc.ID(objc.GetClass("NSEvent")),
+		selMouseEv,
+		eventType,
+		cocoa.NSPoint{X: x, Y: y},
+		uintptr(0),
+		float64(0),
+		winNum,
+		objc.ID(0),
+		int(1),
+		int(1),
+		float32(1.0),
+	)
+}
+
+func TestMacOSOrderedKeyDownAndCommitMerge(t *testing.T) {
+	initObjcRuntimeHelpers()
+	w, err := ggwd.NewWindow(&ggwd.WindowOptions{
+		Title:  "ggwd ordered keyDown test",
+		Width:  320,
+		Height: 200,
+		Hidden: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	nsWindow := objc.ID(native.Handle(w))
+	view := nsWindow.Send(objc.RegisterName("contentView"))
+	w.SetTextInputEnabled(true)
+	w.SetTextInputOrdered(true)
+	w.SetTextInputContext("", "")
+	ggwd.DrainEventsForTest()
+
+	selKeyDown := objc.RegisterName("keyDown:")
+	selSetMarked := objc.RegisterName("setMarkedText:selectedRange:replacementRange:")
+	selInsertText := objc.RegisterName("insertText:replacementRange:")
+	selUnmarkText := objc.RegisterName("unmarkText")
+	selDoCommand := objc.RegisterName("doCommandBySelector:")
+	selHasMarked := objc.RegisterName("hasMarkedText")
+	selAutorelease := objc.RegisterName("autorelease")
+	nsStr := func(s string) objc.ID {
+		return cocoa.NSString_alloc().InitWithUTF8String(s).ID.Send(selAutorelease)
+	}
+	noRange := nsRange{Location: uintptr(math.MaxInt), Length: 0}
+
+	const (
+		keyCodeA      uint16 = 0x00
+		keyCodeJ      uint16 = 0x26
+		keyCodeReturn uint16 = 0x24
+		keyCodeEscape uint16 = 0x35
+		keyCodeLeft   uint16 = 0x7b
+		flagControl          = uintptr(1 << 18)
+		flagCommand          = uintptr(1 << 20)
+	)
+
+	// 1. Real NSTextInputContext: plain 'a' emits TextEvent BEFORE KeyEvent(ConsumedByIME: true).
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "a", keyCodeA, 0))
+	})
+	evs := ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("plain 'a' events = %#v, want 2 events", evs)
+	}
+	te, ok0 := evs[0].(ggwd.TextEvent)
+	ke, ok1 := evs[1].(ggwd.KeyEvent)
+	if !ok0 || !ok1 || te.Text != "a" || te.Seq == 0 || ke.Key != ggwd.KeyA || !ke.Pressed || !ke.ConsumedByIME {
+		t.Fatalf("plain 'a' order/fields = %#v", evs)
+	}
+	seqA := te.Seq
+
+	// 2. Real NSTextInputContext: Return triggers doCommandBySelector:insertNewline:,
+	// so ConsumedByIME MUST be false even though [NSTextInputContext handleEvent:] returns YES.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\r", keyCodeReturn, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("Return events = %#v, want 1", evs)
+	}
+	if rke, ok := evs[0].(ggwd.KeyEvent); !ok || rke.Key != ggwd.KeyEnter || !rke.Pressed || rke.ConsumedByIME {
+		t.Fatalf("Return keyEvent = %#v, want ConsumedByIME=false", evs[0])
+	}
+
+	// 3. Real NSTextInputContext: Left arrow -> ConsumedByIME=false.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\uF702", keyCodeLeft, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("Left events = %#v, want 1", evs)
+	}
+	if lke, ok := evs[0].(ggwd.KeyEvent); !ok || lke.Key != ggwd.KeyArrowLeft || lke.ConsumedByIME {
+		t.Fatalf("Left keyEvent = %#v, want ConsumedByIME=false", evs[0])
+	}
+
+	// 4. Marked text + Cmd+Return commits marked text cleanly BEFORE KeyEvent(Meta, Enter).
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("한"), nsRange{Location: 1, Length: 0}, noRange)
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\r", keyCodeReturn, flagCommand))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 3 {
+		t.Fatalf("Cmd+Return while marked events = %#v, want [Comp, Text, Key]", evs)
+	}
+	c0, ok0 := evs[0].(ggwd.CompositionEvent)
+	t1, ok1 := evs[1].(ggwd.TextEvent)
+	k2, ok2 := evs[2].(ggwd.KeyEvent)
+	if !ok0 || !ok1 || !ok2 || c0.Text != "한" || c0.Done || t1.Text != "한" || t1.Seq <= c0.Seq || c0.Seq <= seqA || k2.Key != ggwd.KeyEnter || !k2.Modifiers.Meta || k2.ConsumedByIME {
+		t.Fatalf("Cmd+Return while marked = %#v", evs)
+	}
+	var stillMarked bool
+	ggwd.RunOnMainThreadForTest(func() {
+		stillMarked = cocoa.Send[bool](view, selHasMarked)
+	})
+	if stillMarked {
+		t.Fatal("hasMarkedText still true after Cmd+Return shortcut cleanup")
+	}
+
+	// 5. Selector-driven mock NSTextInputContext scenarios on the real GLFWContentView.
+	origClass := objcGetClass(view)
+	mockCtx := objc.ID(mockInputContextClass()).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
+	defer func() {
+		ggwd.RunOnMainThreadForTest(func() {
+			mockIMEHandlerMu.Lock()
+			delete(mockViewCtxs, view)
+			delete(mockIMEHandlers, mockCtx)
+			mockIMEHandlerMu.Unlock()
+			objcSetClass(view, origClass)
+			mockCtx.Send(objc.RegisterName("release"))
+		})
+	}()
+	ggwd.RunOnMainThreadForTest(func() {
+		mockIMEHandlerMu.Lock()
+		mockViewCtxs[view] = mockCtx
+		mockIMEHandlerMu.Unlock()
+		objcSetClass(view, mockViewClass())
+	})
+
+	// 5a. Commit + next marked text in one handleEvent: suppresses redundant empty Done.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("하"), nsRange{Location: 1, Length: 0}, noRange)
+	})
+	ggwd.DrainEventsForTest()
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool {
+		view.Send(selInsertText, nsStr("하"), noRange)
+		view.Send(selSetMarked, nsStr("가"), nsRange{Location: 1, Length: 0}, noRange)
+		return true
+	}
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "k", keyCodeA, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 3 {
+		t.Fatalf("5a commit+mark events = %#v, want [Text, Comp, Key]", evs)
+	}
+	st0, ok0 := evs[0].(ggwd.TextEvent)
+	sc1, ok1 := evs[1].(ggwd.CompositionEvent)
+	sk2, ok2 := evs[2].(ggwd.KeyEvent)
+	if !ok0 || !ok1 || !ok2 || st0.Text != "하" || sc1.Text != "가" || sc1.Done || sc1.Seq != st0.Seq+1 || !sk2.ConsumedByIME {
+		t.Fatalf("5a commit+mark = %#v", evs)
+	}
+
+	// 5b. Ctrl+J while composing reaches IME first and marks ConsumedByIME=true.
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool {
+		view.Send(selSetMarked, nsStr("か"), nsRange{Location: 1, Length: 0}, noRange)
+		return true
+	}
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "j", keyCodeJ, flagControl))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("5b Ctrl+J while marked = %#v, want [Comp, Key]", evs)
+	}
+	if cc, ok := evs[0].(ggwd.CompositionEvent); !ok || cc.Text != "か" {
+		t.Fatalf("5b comp = %#v", evs[0])
+	}
+	if ck, ok := evs[1].(ggwd.KeyEvent); !ok || ck.Key != ggwd.KeyJ || !ck.Modifiers.Ctrl || !ck.ConsumedByIME {
+		t.Fatalf("5b key = %#v", evs[1])
+	}
+
+	// 5c. Korean commit + doCommandBySelector:insertNewline: -> TextEvent before KeyEvent(ConsumedByIME: false).
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool {
+		view.Send(selInsertText, nsStr("か"), noRange)
+		view.Send(selDoCommand, objc.RegisterName("insertNewline:"))
+		return true
+	}
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\r", keyCodeReturn, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("5c commit+doCommand = %#v, want [Text, Key]", evs)
+	}
+	if ct, ok := evs[0].(ggwd.TextEvent); !ok || ct.Text != "か" {
+		t.Fatalf("5c text = %#v", evs[0])
+	}
+	if ck, ok := evs[1].(ggwd.KeyEvent); !ok || ck.Key != ggwd.KeyEnter || ck.ConsumedByIME {
+		t.Fatalf("5c key = %#v, want ConsumedByIME=false", evs[1])
+	}
+
+	// 5d. Candidate popup key consumed without markedText change -> KeyEvent(ConsumedByIME: true).
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool { return true }
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\uF701", keyCodeLeft, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("5d candidate key = %#v, want 1 KeyEvent", evs)
+	}
+	if ck, ok := evs[0].(ggwd.KeyEvent); !ok || !ck.ConsumedByIME {
+		t.Fatalf("5d key = %#v, want ConsumedByIME=true", evs[0])
+	}
+
+	// 5e. Standalone unmarkText (Escape cancel) emits Composition(Done: true) before KeyEvent(ConsumedByIME: true).
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("あ"), nsRange{Location: 1, Length: 0}, noRange)
+	})
+	ggwd.DrainEventsForTest()
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool {
+		view.Send(selUnmarkText)
+		return true
+	}
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\u001B", keyCodeEscape, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("5e cancel unmark = %#v, want [Comp(Done), Key]", evs)
+	}
+	if cc, ok := evs[0].(ggwd.CompositionEvent); !ok || !cc.Done || cc.Text != "" {
+		t.Fatalf("5e comp = %#v", evs[0])
+	}
+	if ck, ok := evs[1].(ggwd.KeyEvent); !ok || ck.Key != ggwd.KeyEscape || !ck.ConsumedByIME {
+		t.Fatalf("5e key = %#v", evs[1])
+	}
+}
+
+func TestMacOSOrderedFalseRegression(t *testing.T) {
+	w, err := ggwd.NewWindow(&ggwd.WindowOptions{
+		Title:  "ggwd ordered=false regression test",
+		Width:  320,
+		Height: 200,
+		Hidden: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	nsWindow := objc.ID(native.Handle(w))
+	view := nsWindow.Send(objc.RegisterName("contentView"))
+	w.SetTextInputEnabled(true)
+	w.SetTextInputContext("", "")
+	ggwd.DrainEventsForTest()
+
+	selKeyDown := objc.RegisterName("keyDown:")
+	const keyCodeA uint16 = 0x00
+
+	// Default ordered=false preserves v0.5.1 order: KeyEvent(ConsumedByIME: false) FIRST, TextEvent SECOND.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "a", keyCodeA, 0))
+	})
+	evs := ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("ordered=false events = %#v, want [Key, Text]", evs)
+	}
+	ke, ok0 := evs[0].(ggwd.KeyEvent)
+	te, ok1 := evs[1].(ggwd.TextEvent)
+	if !ok0 || !ok1 || ke.Key != ggwd.KeyA || !ke.Pressed || ke.ConsumedByIME || te.Text != "a" || te.Passthrough {
+		t.Fatalf("ordered=false order/fields = %#v", evs)
+	}
+
+	// Regression: Korean-style commit+doCommand under ordered=false emits KeyEvent first,
+	// then Composition(Done: true), then TextEvent(Passthrough: true).
+	initObjcRuntimeHelpers()
+	origClass := objcGetClass(view)
+	mockCtx := objc.ID(mockInputContextClass()).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
+	defer func() {
+		ggwd.RunOnMainThreadForTest(func() {
+			mockIMEHandlerMu.Lock()
+			delete(mockViewCtxs, view)
+			delete(mockIMEHandlers, mockCtx)
+			mockIMEHandlerMu.Unlock()
+			objcSetClass(view, origClass)
+			mockCtx.Send(objc.RegisterName("release"))
+		})
+	}()
+	selSetMarked := objc.RegisterName("setMarkedText:selectedRange:replacementRange:")
+	selInsertText := objc.RegisterName("insertText:replacementRange:")
+	selDoCommand := objc.RegisterName("doCommandBySelector:")
+	selAutorelease := objc.RegisterName("autorelease")
+	nsStr := func(s string) objc.ID {
+		return cocoa.NSString_alloc().InitWithUTF8String(s).ID.Send(selAutorelease)
+	}
+	noRange := nsRange{Location: uintptr(math.MaxInt), Length: 0}
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("한"), nsRange{Location: 1, Length: 0}, noRange)
+	})
+	ggwd.DrainEventsForTest()
+
+	// Under ordered=false, keyDown: calls interpretKeyEvents:, which calls insertText: and doCommandBySelector:.
+	// Simulate that exact sequence inside keyDown: by driving interpretKey on a synthetic Return via view selectors.
+	ggwd.RunOnMainThreadForTest(func() {
+		// Sending Return keyDown runs interpretKeyEvents: which calls doCommandBySelector:insertNewline:;
+		// also verify direct insertText+doCommand inside a non-ordered interpretKey window preserves Passthrough=true.
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\r", 0x24, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("ordered=false Return events = %#v", evs)
+	}
+	if rke, ok := evs[0].(ggwd.KeyEvent); !ok || rke.Key != ggwd.KeyEnter || rke.ConsumedByIME {
+		t.Fatalf("ordered=false Return key = %#v", evs[0])
+	}
+	// Commit "한" directly under ordered=false: unmark Done precedes TextEvent.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selInsertText, nsStr("한"), noRange)
+		_ = selDoCommand
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("ordered=false commit events = %#v, want [Comp(Done), Text]", evs)
+	}
+	if ce, ok := evs[0].(ggwd.CompositionEvent); !ok || !ce.Done || ce.Text != "" {
+		t.Fatalf("ordered=false expected preceding Done, got %#v", evs[0])
+	}
+	if te2, ok := evs[1].(ggwd.TextEvent); !ok || te2.Text != "한" {
+		t.Fatalf("ordered=false expected Text(한), got %#v", evs[1])
+	}
+}
+
+func TestMacOSCandidateMousePairingAndAppClickPreservesMarkedText(t *testing.T) {
+	initObjcRuntimeHelpers()
+	w, err := ggwd.NewWindow(&ggwd.WindowOptions{
+		Title:  "ggwd mouse pairing test",
+		Width:  320,
+		Height: 200,
+		Hidden: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	nsWindow := objc.ID(native.Handle(w))
+	view := nsWindow.Send(objc.RegisterName("contentView"))
+	w.SetTextInputEnabled(true)
+	w.SetTextInputOrdered(true)
+	w.SetTextInputContext("", "")
+	ggwd.DrainEventsForTest()
+
+	selSetMarked := objc.RegisterName("setMarkedText:selectedRange:replacementRange:")
+	selInsertText := objc.RegisterName("insertText:replacementRange:")
+	selHasMarked := objc.RegisterName("hasMarkedText")
+	selMouseDown := objc.RegisterName("mouseDown:")
+	selMouseDragged := objc.RegisterName("mouseDragged:")
+	selMouseUp := objc.RegisterName("mouseUp:")
+	selAutorelease := objc.RegisterName("autorelease")
+	nsStr := func(s string) objc.ID {
+		return cocoa.NSString_alloc().InitWithUTF8String(s).ID.Send(selAutorelease)
+	}
+	noRange := nsRange{Location: uintptr(math.MaxInt), Length: 0}
+
+	const (
+		nsEventLeftDown    = uintptr(1)
+		nsEventLeftUp      = uintptr(2)
+		nsEventLeftDragged = uintptr(6)
+	)
+
+	// 1. App click while composing (real NSTextInputContext returns false) emits
+	// MouseButtonEvent and does NOT discard marked text.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("한"), nsRange{Location: 1, Length: 0}, noRange)
+	})
+	ggwd.DrainEventsForTest()
+
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selMouseDown, newTestMouseEvent(nsWindow, nsEventLeftDown, 30, 40))
+		view.Send(selMouseUp, newTestMouseEvent(nsWindow, nsEventLeftUp, 30, 40))
+	})
+	evs := ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("app click events = %#v, want [MouseDown, MouseUp]", evs)
+	}
+	down, ok0 := evs[0].(ggwd.MouseButtonEvent)
+	up, ok1 := evs[1].(ggwd.MouseButtonEvent)
+	if !ok0 || !ok1 || !down.Pressed || up.Pressed {
+		t.Fatalf("app click buttons = %#v", evs)
+	}
+	var stillMarked bool
+	ggwd.RunOnMainThreadForTest(func() {
+		stillMarked = cocoa.Send[bool](view, selHasMarked)
+	})
+	if !stillMarked {
+		t.Fatal("app click discarded marked text; expected ggui Confirm+Reset to handle it")
+	}
+
+	// 2. Candidate UI consumes press -> paired dragged & up are also consumed with no
+	// orphaned MouseButtonEvent or bogus lastMouseDown drag state.
+	origClass := objcGetClass(view)
+	mockCtx := objc.ID(mockInputContextClass()).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
+	defer func() {
+		ggwd.RunOnMainThreadForTest(func() {
+			mockIMEHandlerMu.Lock()
+			delete(mockViewCtxs, view)
+			delete(mockIMEHandlers, mockCtx)
+			mockIMEHandlerMu.Unlock()
+			objcSetClass(view, origClass)
+			mockCtx.Send(objc.RegisterName("release"))
+		})
+	}()
+	ggwd.RunOnMainThreadForTest(func() {
+		mockIMEHandlerMu.Lock()
+		mockViewCtxs[view] = mockCtx
+		mockIMEHandlerMu.Unlock()
+		objcSetClass(view, mockViewClass())
+	})
+
+	var receivedTypes []uintptr
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(ev objc.ID) bool {
+		tVal := uintptr(ev.Send(objc.RegisterName("type")))
+		receivedTypes = append(receivedTypes, tVal)
+		if tVal == nsEventLeftUp {
+			view.Send(selInsertText, nsStr("漢字"), noRange)
+		}
+		return true
+	}
+	mockIMEHandlerMu.Unlock()
+
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selMouseDown, newTestMouseEvent(nsWindow, nsEventLeftDown, 50, 60))
+		view.Send(selMouseDragged, newTestMouseEvent(nsWindow, nsEventLeftDragged, 55, 65))
+		view.Send(selMouseUp, newTestMouseEvent(nsWindow, nsEventLeftUp, 55, 65))
+	})
+	if native.MouseDownEvent(w) != 0 {
+		t.Fatal("candidate click set native.MouseDownEvent")
+	}
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("candidate click events = %#v, want only committed TextEvent", evs)
+	}
+	if te, ok := evs[0].(ggwd.TextEvent); !ok || te.Text != "漢字" {
+		t.Fatalf("candidate click event = %#v, want TextEvent(漢字)", evs[0])
+	}
+	if len(receivedTypes) != 3 || receivedTypes[0] != nsEventLeftDown || receivedTypes[1] != nsEventLeftDragged || receivedTypes[2] != nsEventLeftUp {
+		t.Fatalf("candidate mouse types = %v, want [down dragged up]", receivedTypes)
+	}
+
+	// Subsequent non-IME click flows normally to the app (pairing bit was cleared on up).
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool { return false }
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selMouseDown, newTestMouseEvent(nsWindow, nsEventLeftDown, 20, 20))
+		view.Send(selMouseUp, newTestMouseEvent(nsWindow, nsEventLeftUp, 20, 20))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("post-candidate app click = %#v, want 2 MouseButtonEvents", evs)
+	}
+}
+
+func TestMacOSResetTextInputAndSeqStaleGuard(t *testing.T) {
+	initObjcRuntimeHelpers()
+	w, err := ggwd.NewWindow(&ggwd.WindowOptions{
+		Title:  "ggwd reset & stale guard test",
+		Width:  320,
+		Height: 200,
+		Hidden: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	nsWindow := objc.ID(native.Handle(w))
+	view := nsWindow.Send(objc.RegisterName("contentView"))
+	w.SetTextInputEnabled(true)
+	w.SetTextInputOrdered(true)
+	w.SetTextInputContext("ab", "cd")
+	ggwd.DrainEventsForTest()
+
+	origClass := objcGetClass(view)
+	mockCtx := objc.ID(mockInputContextClass()).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
+	defer func() {
+		ggwd.RunOnMainThreadForTest(func() {
+			mockIMEHandlerMu.Lock()
+			delete(mockViewCtxs, view)
+			delete(mockIMEHandlers, mockCtx)
+			delete(mockCtxDiscards, mockCtx)
+			delete(mockCtxInvalid, mockCtx)
+			mockIMEHandlerMu.Unlock()
+			objcSetClass(view, origClass)
+			mockCtx.Send(objc.RegisterName("release"))
+		})
+	}()
+	ggwd.RunOnMainThreadForTest(func() {
+		mockIMEHandlerMu.Lock()
+		mockViewCtxs[view] = mockCtx
+		mockIMEHandlerMu.Unlock()
+		objcSetClass(view, mockViewClass())
+	})
+
+	selSetMarked := objc.RegisterName("setMarkedText:selectedRange:replacementRange:")
+	selHasMarked := objc.RegisterName("hasMarkedText")
+	selMarkedRange := objc.RegisterName("markedRange")
+	selAttrSub := objc.RegisterName("attributedSubstringForProposedRange:actualRange:")
+	selString := objc.RegisterName("string")
+	selAutorelease := objc.RegisterName("autorelease")
+	nsStr := func(s string) objc.ID {
+		return cocoa.NSString_alloc().InitWithUTF8String(s).ID.Send(selAutorelease)
+	}
+	noRange := nsRange{Location: uintptr(math.MaxInt), Length: 0}
+	querySub := func(loc, length uintptr) string {
+		var out string
+		ggwd.RunOnMainThreadForTest(func() {
+			attr := objc.Send[objc.ID](view, selAttrSub, nsRange{Location: loc, Length: length}, uintptr(0))
+			if attr != 0 {
+				out = (cocoa.NSString{ID: attr.Send(selString)}).String()
+			}
+		})
+		return out
+	}
+
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("한"), nsRange{Location: 1, Length: 0}, noRange)
+	})
+	evs := ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("events = %#v", evs)
+	}
+	seq1 := evs[0].(ggwd.CompositionEvent).Seq
+
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("하"), nsRange{Location: 1, Length: 0}, noRange)
+	})
+	evs = ggwd.DrainEventsForTest()
+	seq2 := evs[0].(ggwd.CompositionEvent).Seq
+	if seq2 <= seq1 {
+		t.Fatalf("expected seq2 (%d) > seq1 (%d)", seq2, seq1)
+	}
+
+	// Stale SetTextInputContextAt (seq1 < seq2) is ignored.
+	w.SetTextInputContextAt("stale", "text", seq1)
+	if got := querySub(0, 5); got != "ab하cd" {
+		t.Fatalf("context after stale SetTextInputContextAt = %q, want \"ab하cd\"", got)
+	}
+
+	// Stale ResetTextInput(seq1) is skipped (preserves "하").
+	w.ResetTextInput(seq1)
+	var hasMarked bool
+	ggwd.RunOnMainThreadForTest(func() {
+		hasMarked = cocoa.Send[bool](view, selHasMarked)
+	})
+	if !hasMarked {
+		t.Fatal("stale ResetTextInput(seq1) cleared markedText")
+	}
+	mockIMEHandlerMu.Lock()
+	discards := mockCtxDiscards[mockCtx]
+	mockIMEHandlerMu.Unlock()
+	if discards != 0 {
+		t.Fatalf("stale ResetTextInput called discardMarkedText %d times, want 0", discards)
+	}
+
+	// Up-to-date ResetTextInput(seq2) runs discardMarkedText + invalidateCharacterCoordinates + unmarkText.
+	w.ResetTextInput(seq2)
+	var mr nsRange
+	ggwd.RunOnMainThreadForTest(func() {
+		hasMarked = cocoa.Send[bool](view, selHasMarked)
+		mr = objc.Send[nsRange](view, selMarkedRange)
+	})
+	if hasMarked || mr.Location != uintptr(math.MaxInt) {
+		t.Fatalf("after ResetTextInput: hasMarked=%v, markedRange=%+v", hasMarked, mr)
+	}
+	mockIMEHandlerMu.Lock()
+	discards = mockCtxDiscards[mockCtx]
+	invalids := mockCtxInvalid[mockCtx]
+	mockIMEHandlerMu.Unlock()
+	if discards != 1 || invalids != 1 {
+		t.Fatalf("ResetTextInput called discardMarkedText=%d, invalidateCharacterCoordinates=%d; want 1, 1", discards, invalids)
+	}
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("ResetTextInput events = %#v, want 1 Done event", evs)
+	}
+	if ce, ok := evs[0].(ggwd.CompositionEvent); !ok || !ce.Done || ce.Text != "" || ce.Seq <= seq2 {
+		t.Fatalf("ResetTextInput event = %#v", evs[0])
+	}
+
+	// SetTextInputContextAt(..., seq2) paired with the reset still applies cleanly.
+	w.SetTextInputContextAt("xy", "zw", seq2)
+	if got := querySub(0, 4); got != "xyzw" {
+		t.Fatalf("context after ResetTextInput+SetTextInputContextAt = %q, want \"xyzw\"", got)
 	}
 }

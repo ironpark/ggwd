@@ -1,0 +1,172 @@
+// Copyright 2026 The ggfx Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build darwin
+
+package glfw
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestClassifyIMEKeyTable(t *testing.T) {
+	// Named real-world cases first for clear diagnostics.
+	cases := []struct {
+		name           string
+		doCommand      bool
+		handled        bool
+		producedIME    bool
+		wasComposing   bool
+		stillComposing bool
+		want           bool
+	}{
+		{"plain_ascii_insert", false, true, true, false, false, true},
+		{"hangul_compose_start", false, true, true, false, true, true},
+		{"hangul_compose_update", false, true, true, true, true, true},
+		{"hangul_commit_enter_passthrough", true, true, true, true, false, false},
+		{"candidate_nav_no_marked_change", false, true, false, true, true, true},
+		{"candidate_nav_idle_consumed", false, true, false, false, false, true},
+		{"escape_cancel_unmark", false, true, true, true, false, true},
+		{"arrow_left_command", true, true, false, false, false, false},
+		{"option_left_word_command", true, true, false, false, false, false},
+		{"unhandled_key", false, false, false, false, false, false},
+		{"produced_without_handled_flag", false, false, true, false, true, true},
+		{"command_even_with_still_composing", true, true, true, true, true, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyIMEKey(tc.doCommand, tc.handled, tc.producedIME, tc.wasComposing, tc.stillComposing)
+			if got != tc.want {
+				t.Fatalf("classifyIMEKey(%v, %v, %v, %v, %v) = %v, want %v",
+					tc.doCommand, tc.handled, tc.producedIME, tc.wasComposing, tc.stillComposing, got, tc.want)
+			}
+		})
+	}
+
+	// Exhaustive 32-row truth table check.
+	for mask := range 32 {
+		doCommand := mask&1 != 0
+		handled := mask&2 != 0
+		producedIME := mask&4 != 0
+		wasComposing := mask&8 != 0
+		stillComposing := mask&16 != 0
+		want := !doCommand && (handled || producedIME)
+		got := classifyIMEKey(doCommand, handled, producedIME, wasComposing, stillComposing)
+		if got != want {
+			t.Fatalf("mask=%05b: classifyIMEKey = %v, want %v", mask, got, want)
+		}
+	}
+}
+
+func TestKeyTransactionUnmarkMergeAndSeq(t *testing.T) {
+	w := &Window{native: newNativeWindowState()}
+	w.SetTextInputOrdered(true)
+
+	var log []any
+	type compEv struct {
+		text string
+		done bool
+		seq  uint64
+	}
+	type textEv struct {
+		text string
+		seq  uint64
+	}
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, seq uint64) {
+		log = append(log, compEv{text: text, done: done, seq: seq})
+	})
+	w.SetTextCallback(func(text string, _, _ int, _, _ bool, seq uint64) {
+		log = append(log, textEv{text: text, seq: seq})
+	})
+
+	// 1. Commit transaction: unmarkText immediately before Text("하") is merged;
+	// following setMarkedText("가") stays separate.
+	w.native.composing = true
+	tx := w.beginKeyTransaction()
+	w.inputUnmarkComposition()
+	w.emitNativeText("하", 0, 0, false)
+	w.inputCompositionReplace("가", 3, 3, 0, 0, false, false)
+	res := w.endKeyTransaction(tx, true)
+	w.flushIMEEvents(res)
+
+	want := []any{
+		textEv{text: "하", seq: 1},
+		compEv{text: "가", done: false, seq: 2},
+	}
+	if !reflect.DeepEqual(log, want) {
+		t.Fatalf("commit+mark log = %#v, want %#v", log, want)
+	}
+	if !res.producedIME || res.doCommand || !res.handled {
+		t.Fatalf("unexpected tx result: %+v", *res)
+	}
+
+	// 2. Standalone unmarkText (cancel without Text) must still emit Done: true.
+	log = nil
+	tx2 := w.beginKeyTransaction()
+	w.inputUnmarkComposition()
+	res2 := w.endKeyTransaction(tx2, true)
+	w.flushIMEEvents(res2)
+
+	want2 := []any{compEv{text: "", done: true, seq: 3}}
+	if !reflect.DeepEqual(log, want2) {
+		t.Fatalf("standalone unmark log = %#v, want %#v", log, want2)
+	}
+}
+
+func TestSeqStaleGuardsAndResetTextInput(t *testing.T) {
+	w := &Window{native: newNativeWindowState()}
+	w.SetTextInputOrdered(true)
+
+	var comps []uint64
+	w.SetCompositionCallback(func(_ string, _, _, _, _ int, _ bool, _ bool, seq uint64) {
+		comps = append(comps, seq)
+	})
+
+	// Seq 0 before any IME event succeeds.
+	w.SetTextInputContextAt("init", "end", 0)
+	if w.native.before != "init" || w.native.after != "end" {
+		t.Fatalf("initial context = (%q, %q), want (init, end)", w.native.before, w.native.after)
+	}
+
+	// Simulate two user IME events -> imeSeq = 2, imeUserSeq = 2.
+	w.inputComposition("ㅎ", 3, 3, false)
+	w.inputComposition("하", 3, 3, false)
+	if w.native.imeSeq != 2 || w.native.imeUserSeq != 2 {
+		t.Fatalf("seq=(%d,%d), want (2,2)", w.native.imeSeq, w.native.imeUserSeq)
+	}
+
+	// Stale SetTextInputContextAt (seq 0 and 1 < 2) must be ignored.
+	w.SetTextInputContextAt("stale0", "", 0)
+	w.SetTextInputContextAt("stale1", "", 1)
+	if w.native.before != "init" || w.native.after != "end" {
+		t.Fatalf("stale context overwrote (%q, %q)", w.native.before, w.native.after)
+	}
+
+	// Stale ResetTextInput (upToSeq 1 < 2) must be skipped and keep composing=true.
+	w.ResetTextInput(1)
+	if !w.native.composing {
+		t.Fatal("stale ResetTextInput(1) cleared composing")
+	}
+
+	// Up-to-date ResetTextInput (upToSeq == 2) runs; subsequent SetTextInputContextAt(..., 2) succeeds.
+	w.ResetTextInput(2)
+	w.SetTextInputContextAt("after-reset", "", 2)
+	if w.native.before != "after-reset" || w.native.after != "" {
+		t.Fatalf("context after reset = (%q, %q), want (after-reset, \"\")", w.native.before, w.native.after)
+	}
+
+	// Unsequenced backwards-compatible SetTextInputContext always applies.
+	w.inputComposition("ㄴ", 3, 3, false) // imeUserSeq = 3
+	w.SetTextInputContext("forced", "tail")
+	if w.native.before != "forced" || w.native.after != "tail" {
+		t.Fatalf("forced context = (%q, %q), want (forced, tail)", w.native.before, w.native.after)
+	}
+
+	// ResetTextInput(0) always resets regardless of imeUserSeq.
+	w.ResetTextInput(0)
+	if w.native.imeUserSeq != 3 {
+		t.Fatalf("imeUserSeq = %d, want 3", w.native.imeUserSeq)
+	}
+}

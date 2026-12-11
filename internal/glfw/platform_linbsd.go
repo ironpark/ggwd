@@ -557,6 +557,8 @@ func (w *Window) platformSetTextInputContext() {
 	w.x11SetTextInputContext()
 }
 
+func (w *Window) platformResetTextInput() {}
+
 func (w *Window) platformCancelMousePress() {
 	if activePlatform == PlatformWayland {
 		w.wlCancelMousePress()
