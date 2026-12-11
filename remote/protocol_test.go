@@ -190,6 +190,25 @@ func TestVersion7CompatibilityRoundTrip(t *testing.T) {
 			t.Errorf("v7 %T: got %+v, want %+v", m, got, m)
 		}
 	}
+
+	// Non-zero v8 fields encoded at MinVersion are cleanly omitted and decode as zero without frame error.
+	v8Input := &Input{
+		WindowID: 1, Seq: 11, Kind: InputText, Text: "한",
+		HasReplacement: true, Start: -3, End: 0, Passthrough: true,
+		ConsumedByIME: true, IMEInputSource: true, ReplacedText: "하", IMESeq: 5,
+	}
+	wantDropped := &Input{
+		WindowID: 1, Seq: 11, Kind: InputText, Text: "한",
+		HasReplacement: true, Start: -3, End: 0, Passthrough: true,
+	}
+	b := EncodeVersion(v8Input, MinVersion)
+	got, err := DecodeVersion(b[4:], MinVersion)
+	if err != nil {
+		t.Fatalf("v7 drop v8 fields: %v", err)
+	}
+	if !reflect.DeepEqual(got, wantDropped) {
+		t.Errorf("v7 drop v8 fields: got %+v, want %+v", got, wantDropped)
+	}
 }
 
 func FuzzDecode(f *testing.F) {

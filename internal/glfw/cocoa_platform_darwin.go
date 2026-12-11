@@ -79,6 +79,7 @@ type tisState struct {
 	kPropertyInputSourceType             uintptr // CFStringRef
 	kPropertyInputSourceIsASCIICapable   uintptr // CFStringRef
 	kTypeKeyboardInputMode               uintptr // CFStringRef
+	kTypeKeyboardInputMethodWithoutModes uintptr // CFStringRef
 	CopyCurrentKeyboardLayoutInputSource func() uintptr
 	CopyCurrentKeyboardInputSource       func() uintptr
 	GetInputSourceProperty               func(inputSource uintptr, propertyKey uintptr) uintptr

@@ -1161,8 +1161,24 @@ func TestMacOSReplacedTextAndCaretInvalidation(t *testing.T) {
 		t.Fatalf("TextEvent = %#v, want Text=담 Replacement={-3,0} ReplacedText=가", evs[0])
 	}
 
-	// 3. windowDidMove: and viewDidChangeBackingProperties invalidate character coordinates
-	// when textEnabled is true, and skip invalidation when textEnabled is false.
+	// 2b. setMarkedText with empty text and replacementRange spanning before+after across 4-byte emoji
+	// populates CompositionEvent.ReplacedText.
+	w.SetTextInputContext("a😀", "한z")
+	ggwd.RunOnMainThreadForTest(func() {
+		// UTF-16: "a"(1) + "😀"(2) + "한"(1) + "z"(1); range [1, 3) covers "😀한".
+		view.Send(selSetMarked, nsStr(""), nsRange{Location: 0, Length: 0}, nsRange{Location: 1, Length: 3})
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("empty setMarkedText with replacement events = %#v, want 1 CompositionEvent", evs)
+	}
+	ce2, ok := evs[0].(ggwd.CompositionEvent)
+	if !ok || ce2.Text != "" || ce2.Replacement == nil || *ce2.Replacement != (ggwd.TextRange{Start: -4, End: 3}) || ce2.ReplacedText != "😀한" {
+		t.Fatalf("empty setMarkedText CompositionEvent = %#v, want Replacement={-4,3} ReplacedText=😀한", evs[0])
+	}
+
+	// 3. windowDidMove:, windowDidResize:, and viewDidChangeBackingProperties invalidate
+	// character coordinates when textEnabled is true, and skip invalidation when textEnabled is false.
 	origClass := objcGetClass(view)
 	mockCtx := objc.ID(mockInputContextClass()).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
 	defer func() {
@@ -1183,19 +1199,26 @@ func TestMacOSReplacedTextAndCaretInvalidation(t *testing.T) {
 	})
 
 	selWindowDidMove := objc.RegisterName("windowDidMove:")
+	selWindowDidResize := objc.RegisterName("windowDidResize:")
 	selViewDidChangeBacking := objc.RegisterName("viewDidChangeBackingProperties")
 	selWindowDidBecomeKey := objc.RegisterName("windowDidBecomeKey:")
+	selAppDidBecomeActive := objc.RegisterName("applicationDidBecomeActive:")
 
 	ggwd.RunOnMainThreadForTest(func() {
 		delegate.Send(selWindowDidMove, objc.ID(0))
+		delegate.Send(selWindowDidResize, objc.ID(0))
 		view.Send(selViewDidChangeBacking)
 		delegate.Send(selWindowDidBecomeKey, objc.ID(0))
+		nsApp := objc.ID(objc.GetClass("NSApplication")).Send(objc.RegisterName("sharedApplication"))
+		if appDel := nsApp.Send(objc.RegisterName("delegate")); appDel != 0 {
+			appDel.Send(selAppDidBecomeActive, objc.ID(0))
+		}
 	})
 	mockIMEHandlerMu.Lock()
 	invalids := mockCtxInvalid[mockCtx]
 	mockIMEHandlerMu.Unlock()
-	if invalids != 2 {
-		t.Fatalf("invalidateCharacterCoordinates count (enabled) = %d, want 2", invalids)
+	if invalids != 3 {
+		t.Fatalf("invalidateCharacterCoordinates count (enabled) = %d, want 3", invalids)
 	}
 
 	w.SetTextInputEnabled(false)
@@ -1204,6 +1227,7 @@ func TestMacOSReplacedTextAndCaretInvalidation(t *testing.T) {
 		mockCtxInvalid[mockCtx] = 0
 		mockIMEHandlerMu.Unlock()
 		delegate.Send(selWindowDidMove, objc.ID(0))
+		delegate.Send(selWindowDidResize, objc.ID(0))
 		view.Send(selViewDidChangeBacking)
 	})
 	mockIMEHandlerMu.Lock()

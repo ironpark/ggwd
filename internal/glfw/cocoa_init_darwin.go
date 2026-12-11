@@ -416,6 +416,7 @@ func initializeTIS() error {
 	_glfw.platformWindow.tis.kPropertyInputSourceType = loadTISStringConstant(bundle, "kTISPropertyInputSourceType")
 	_glfw.platformWindow.tis.kPropertyInputSourceIsASCIICapable = loadTISStringConstant(bundle, "kTISPropertyInputSourceIsASCIICapable")
 	_glfw.platformWindow.tis.kTypeKeyboardInputMode = loadTISStringConstant(bundle, "kTISTypeKeyboardInputMode")
+	_glfw.platformWindow.tis.kTypeKeyboardInputMethodWithoutModes = loadTISStringConstant(bundle, "kTISTypeKeyboardInputMethodWithoutModes")
 
 	return nil
 }
@@ -459,7 +460,9 @@ func queryCurrentIMEInputSource() bool {
 	defer cfRelease(src)
 
 	srcType := tis.GetInputSourceProperty(src, tis.kPropertyInputSourceType)
-	if srcType == 0 || !cfEqual(srcType, tis.kTypeKeyboardInputMode) {
+	isInputMode := srcType != 0 && (cfEqual(srcType, tis.kTypeKeyboardInputMode) ||
+		(tis.kTypeKeyboardInputMethodWithoutModes != 0 && cfEqual(srcType, tis.kTypeKeyboardInputMethodWithoutModes)))
+	if !isInputMode {
 		return false
 	}
 	asciiCapable := tis.GetInputSourceProperty(src, tis.kPropertyInputSourceIsASCIICapable)

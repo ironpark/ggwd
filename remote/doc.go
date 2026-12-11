@@ -76,8 +76,8 @@
 // Text input goes through the viewer's window: the app's TextInput says whether it takes text
 // through the platform's input methods, whether ordered IME delivery is enabled, any monotonic
 // reset counter / sequence guard, where its caret is and the text around it, and the viewer's
-// Input brings back their compositions and committed text (along with ConsumedByIME and IMESeq on
-// v8+ connections), as CompositionEvents and TextEvents. Older v7 viewers negotiate down during
+// Input brings back their compositions and committed text (along with ConsumedByIME,
+// IMEInputSource, ReplacedText and IMESeq on v8+ connections), as CompositionEvents and TextEvents. Older v7 viewers negotiate down during
 // Welcome/Hello and fall back to toggling Enabled false→true for resets. A drag or a drop of files
 // onto the viewer's window comes as Input with the files' paths, which the app opens on the same
 // machine.

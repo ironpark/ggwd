@@ -8,6 +8,7 @@ package glfw
 import (
 	"errors"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // DragOffer pairs a MIME type with its payload bytes for an outbound Wayland
@@ -120,14 +121,21 @@ func (w *Window) nextIMESeq() uint64 {
 }
 
 // extractReplacedText returns the substring of (before + after) covered by the
-// caret-relative UTF-8 byte offsets [start, end), or empty when replace is false.
+// caret-relative UTF-8 byte offsets [start, end), snapping start down (floor)
+// and end up (ceil) to valid UTF-8 rune boundaries, or empty when replace is false.
 func extractReplacedText(before, after string, start, end int, replace bool) string {
 	if !replace {
 		return ""
 	}
 	combined := before + after
 	lo := max(0, min(len(combined), len(before)+start))
+	for lo > 0 && lo < len(combined) && !utf8.RuneStart(combined[lo]) {
+		lo--
+	}
 	hi := max(lo, min(len(combined), len(before)+end))
+	for hi > 0 && hi < len(combined) && !utf8.RuneStart(combined[hi]) {
+		hi++
+	}
 	return combined[lo:hi]
 }
 

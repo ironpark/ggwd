@@ -237,6 +237,9 @@ func registerGLFWClasses() error {
 					}
 
 					updateWindowSize(window)
+					if window.native.textEnabled && window.platform.view != 0 {
+						window.platformSetTextInputRect()
+					}
 				},
 			},
 			{

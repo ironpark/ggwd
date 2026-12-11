@@ -47,4 +47,8 @@ func TestExtractReplacedText(t *testing.T) {
 	if got := extractReplacedText("ab", "cd", -99, 99, true); got != "abcd" {
 		t.Fatalf("clamped got %q, want abcd", got)
 	}
+	// Mid-rune byte offsets snap start down (floor) and end up (ceil) across 3-byte Hangul and 4-byte emoji.
+	if got := extractReplacedText("가나", "😀다", -2, 2, true); got != "나😀" {
+		t.Fatalf("mid-rune snap got %q, want 나😀", got)
+	}
 }

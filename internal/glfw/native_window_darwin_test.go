@@ -226,6 +226,20 @@ func TestClassifyTISInputSourceAndKeyStamp(t *testing.T) {
 	if !reflect.DeepEqual(got, []bool{false, true}) {
 		t.Fatalf("stamped IMEInputSource = %v, want [false true]", got)
 	}
+
+	// Verify initializeTIS loads all IME input-source symbols cleanly and queryCurrentIMEInputSource runs.
+	origTIS := _glfw.platformWindow.tis
+	defer func() { _glfw.platformWindow.tis = origTIS }()
+	if err := initializeTIS(); err != nil {
+		t.Fatalf("initializeTIS: %v", err)
+	}
+	tis := _glfw.platformWindow.tis
+	if tis.CopyCurrentKeyboardInputSource == nil || tis.kPropertyInputSourceType == 0 ||
+		tis.kPropertyInputSourceIsASCIICapable == 0 || tis.kTypeKeyboardInputMode == 0 ||
+		tis.kTypeKeyboardInputMethodWithoutModes == 0 {
+		t.Fatalf("TIS IME symbols not loaded: %+v", tis)
+	}
+	_ = queryCurrentIMEInputSource()
 }
 
 func TestSeqStaleGuardsAndResetTextInput(t *testing.T) {
