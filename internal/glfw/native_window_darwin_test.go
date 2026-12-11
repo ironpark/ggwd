@@ -113,6 +113,87 @@ func TestKeyTransactionUnmarkMergeAndSeq(t *testing.T) {
 	if !reflect.DeepEqual(log, want2) {
 		t.Fatalf("standalone unmark log = %#v, want %#v", log, want2)
 	}
+
+	// 3. Nested transaction preserves outer transaction events.
+	log = nil
+	outer := w.beginKeyTransaction()
+	w.inputComposition("a", 1, 1, false)
+	inner := w.beginKeyTransaction()
+	w.inputComposition("b", 1, 1, false)
+	innerRes := w.endKeyTransaction(inner, true)
+	w.flushIMEEvents(innerRes)
+	w.emitNativeText("c", 0, 0, false)
+	outerRes := w.endKeyTransaction(outer, true)
+	w.flushIMEEvents(outerRes)
+	wantNested := []any{
+		compEv{text: "b", done: false, seq: 4},
+		compEv{text: "a", done: false, seq: 5},
+		textEv{text: "c", seq: 6},
+	}
+	if !reflect.DeepEqual(log, wantNested) {
+		t.Fatalf("nested tx log = %#v, want %#v", log, wantNested)
+	}
+
+	// 4. Composition-only caller (SetTextCallback == nil) must NOT drop unmark Done.
+	log = nil
+	w.SetTextCallback(nil)
+	w.native.composing = true
+	tx3 := w.beginKeyTransaction()
+	w.inputUnmarkComposition()
+	w.emitNativeText("하", 0, 0, false)
+	res3 := w.endKeyTransaction(tx3, true)
+	w.flushIMEEvents(res3)
+	want3 := []any{compEv{text: "", done: true, seq: 7}}
+	if !reflect.DeepEqual(log, want3) {
+		t.Fatalf("composition-only caller log = %#v, want %#v", log, want3)
+	}
+}
+
+func TestOrderedFalseInterpretKeyPassthroughOrder(t *testing.T) {
+	w := &Window{native: newNativeWindowState()}
+	w.SetTextInputOrdered(false)
+
+	var log []any
+	type keyEv struct {
+		key      Key
+		consumed bool
+	}
+	type compEv struct {
+		text string
+		done bool
+	}
+	type textEv struct {
+		text        string
+		passthrough bool
+	}
+	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, _ ModifierKey, consumed bool) {
+		if action == Press {
+			log = append(log, keyEv{key: key, consumed: consumed})
+		}
+	}
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ uint64) {
+		log = append(log, compEv{text: text, done: done})
+	})
+	w.SetTextCallback(func(text string, _, _ int, _, passthrough bool, _ uint64) {
+		log = append(log, textEv{text: text, passthrough: passthrough})
+	})
+
+	w.native.composing = true
+	w.inputKey(KeyEnter, 0x24, Press, 0)
+	w.interpretKey(func() {
+		w.inputComposition("", 0, 0, true)
+		w.emitNativeText("한", 0, 0, false)
+		w.native.keyCommand = true
+	})
+
+	want := []any{
+		keyEv{key: KeyEnter, consumed: false},
+		compEv{text: "", done: true},
+		textEv{text: "한", passthrough: true},
+	}
+	if !reflect.DeepEqual(log, want) {
+		t.Fatalf("ordered=false interpretKey log = %#v, want %#v", log, want)
+	}
 }
 
 func TestSeqStaleGuardsAndResetTextInput(t *testing.T) {

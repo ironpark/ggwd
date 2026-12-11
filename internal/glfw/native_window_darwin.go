@@ -20,7 +20,6 @@ func (w *Window) platformEnableDrag() error { return nil }
 
 func (w *Window) platformSetTextInputEnabled(enabled bool) {
 	if !enabled {
-		w.native.imeMouseButtons = 0
 		// Read super's inputContext directly because our overridden
 		// inputContext already returns nil while textEnabled is false.
 		if ctx := w.platform.view.SendSuper(sel_inputContext); ctx != 0 {
@@ -356,6 +355,9 @@ func (w *Window) insertNativeText(text string, replacement nsRange) {
 	// Control characters and function-key private-use characters remain KeyEvents.
 	for _, r := range text {
 		if r < 0x20 || (r >= 0xf700 && r <= 0xf7ff) {
+			if tx := w.native.orderedTx; tx != nil {
+				tx.doCommand = true
+			}
 			return
 		}
 	}
@@ -415,16 +417,18 @@ func (w *Window) platformCancelMousePress() {
 
 func (w *Window) handleCocoaMouseDown(self, event objc.ID, button MouseButton) {
 	if w.native.ordered && w.native.textEnabled {
-		if ctx := self.Send(sel_inputContext); ctx != 0 {
-			tx := w.beginKeyTransaction()
-			handled := cocoa.Send[bool](ctx, sel_handleEvent, event)
-			res := w.endKeyTransaction(tx, handled)
-			w.flushIMEEvents(res)
-			if handled {
-				if button >= 0 && button <= MouseButtonLast {
-					w.native.imeMouseButtons |= 1 << uint(button)
+		if w.hasMarkedText() {
+			if ctx := self.Send(sel_inputContext); ctx != 0 {
+				tx := w.beginKeyTransaction()
+				handled := cocoa.Send[bool](ctx, sel_handleEvent, event)
+				res := w.endKeyTransaction(tx, handled)
+				w.flushIMEEvents(res)
+				if handled {
+					if button >= 0 && button <= MouseButtonLast {
+						w.native.imeMouseButtons |= 1 << uint(button)
+					}
+					return
 				}
-				return
 			}
 		}
 		if button >= 0 && button <= MouseButtonLast {

@@ -87,6 +87,7 @@ type imeTransaction struct {
 	doCommand    bool
 	handled      bool
 	producedIME  bool
+	prev         *imeTransaction
 }
 
 // newNativeWindowState is the state of a fresh window: text input on, as a
@@ -252,20 +253,21 @@ func (w *Window) SetTextCallback(f func(string, int, int, bool, bool, uint64)) {
 func (w *Window) beginKeyTransaction() *imeTransaction {
 	tx := &imeTransaction{
 		wasComposing: w.native.composing,
+		prev:         w.native.orderedTx,
 	}
 	w.native.orderedTx = tx
 	return tx
 }
 
 func (w *Window) endKeyTransaction(tx *imeTransaction, handled bool) *imeTransaction {
-	w.native.orderedTx = nil
+	w.native.orderedTx = tx.prev
 	tx.handled = handled
 	// Merge commit-accompanying unmarkText empty Done into the following TextEvent commit
 	// so no redundant empty Done precedes a commit.
 	merged := tx.events[:0]
 	for i, ev := range tx.events {
 		if ev.kind == imeTxComposition && ev.fromUnmark && ev.done && ev.text == "" && !ev.replacement {
-			if i+1 < len(tx.events) && tx.events[i+1].kind == imeTxText {
+			if w.native.text != nil && i+1 < len(tx.events) && tx.events[i+1].kind == imeTxText {
 				continue
 			}
 		}

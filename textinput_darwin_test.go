@@ -411,7 +411,9 @@ func TestMacOSOrderedKeyDownAndCommitMerge(t *testing.T) {
 		keyCodeA      uint16 = 0x00
 		keyCodeJ      uint16 = 0x26
 		keyCodeReturn uint16 = 0x24
+		keyCodePeriod uint16 = 0x2F
 		keyCodeEscape uint16 = 0x35
+		keyCodeF1     uint16 = 0x7A
 		keyCodeLeft   uint16 = 0x7b
 		flagControl          = uintptr(1 << 18)
 		flagCommand          = uintptr(1 << 20)
@@ -455,6 +457,18 @@ func TestMacOSOrderedKeyDownAndCommitMerge(t *testing.T) {
 	}
 	if lke, ok := evs[0].(ggwd.KeyEvent); !ok || lke.Key != ggwd.KeyArrowLeft || lke.ConsumedByIME {
 		t.Fatalf("Left keyEvent = %#v, want ConsumedByIME=false", evs[0])
+	}
+
+	// 3b. Real NSTextInputContext: unbound function key F1 (U+F704) -> ConsumedByIME=false.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\uF704", keyCodeF1, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("F1 events = %#v, want 1", evs)
+	}
+	if fke, ok := evs[0].(ggwd.KeyEvent); !ok || fke.Key != ggwd.KeyF1 || fke.ConsumedByIME {
+		t.Fatalf("F1 keyEvent = %#v, want KeyF1 with ConsumedByIME=false", evs[0])
 	}
 
 	// 4. Marked text + Cmd+Return commits marked text cleanly BEFORE KeyEvent(Meta, Enter).
@@ -608,6 +622,81 @@ func TestMacOSOrderedKeyDownAndCommitMerge(t *testing.T) {
 	if ck, ok := evs[1].(ggwd.KeyEvent); !ok || ck.Key != ggwd.KeyEscape || !ck.ConsumedByIME {
 		t.Fatalf("5e key = %#v", evs[1])
 	}
+
+	// 5f. Unmarked Ctrl+J bypasses IME handleEvent: and emits ConsumedByIME=false.
+	handleCalls := 0
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool {
+		handleCalls++
+		return true
+	}
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "j", keyCodeJ, flagControl))
+	})
+	if handleCalls != 0 {
+		t.Fatalf("unmarked Ctrl+J called handleEvent %d times, want 0", handleCalls)
+	}
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("5f unmarked Ctrl+J events = %#v, want 1 KeyEvent", evs)
+	}
+	if ck, ok := evs[0].(ggwd.KeyEvent); !ok || ck.Key != ggwd.KeyJ || !ck.Modifiers.Ctrl || ck.ConsumedByIME {
+		t.Fatalf("5f key = %#v, want Ctrl+J with ConsumedByIME=false", evs[0])
+	}
+
+	// 5g. ordered==true outside keyDown transaction (orderedTx==nil): insertText: suppresses
+	// unmarkText's preceding Done via committingText.
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("한"), nsRange{Location: 1, Length: 0}, noRange)
+	})
+	ggwd.DrainEventsForTest()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selInsertText, nsStr("한"), noRange)
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 1 {
+		t.Fatalf("5g direct insertText events = %#v, want single TextEvent (no preceding Done)", evs)
+	}
+	if ct, ok := evs[0].(ggwd.TextEvent); !ok || ct.Text != "한" {
+		t.Fatalf("5g text = %#v, want Text(한)", evs[0])
+	}
+
+	// 5h. Cmd+. via performKeyEquivalent: while marked cleans up marked text first.
+	selPerformKeyEq := objc.RegisterName("performKeyEquivalent:")
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("가"), nsRange{Location: 1, Length: 0}, noRange)
+	})
+	ggwd.DrainEventsForTest()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selPerformKeyEq, newTestKeyEvent(nsWindow, ".", keyCodePeriod, flagCommand))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("5h Cmd+. events = %#v, want [Text(가), Key(Meta+.)]", evs)
+	}
+	if ct, ok := evs[0].(ggwd.TextEvent); !ok || ct.Text != "가" {
+		t.Fatalf("5h first event = %#v, want Text(가)", evs[0])
+	}
+	if ck, ok := evs[1].(ggwd.KeyEvent); !ok || ck.Key != ggwd.KeyPeriod || !ck.Modifiers.Meta || ck.ConsumedByIME {
+		t.Fatalf("5h key = %#v, want Meta+Period ConsumedByIME=false", evs[1])
+	}
+
+	// 5i. textEnabled=false && ordered=true keyDown emits KeyEvent(ConsumedByIME: false) + TextEvent.
+	w.SetTextInputEnabled(false)
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "a", keyCodeA, 0))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("5i disabled ordered events = %#v, want [Key, Text]", evs)
+	}
+	if dk, ok := evs[0].(ggwd.KeyEvent); !ok || dk.Key != ggwd.KeyA || dk.ConsumedByIME {
+		t.Fatalf("5i key = %#v, want KeyA ConsumedByIME=false", evs[0])
+	}
+	if dt, ok := evs[1].(ggwd.TextEvent); !ok || dt.Text != "a" {
+		t.Fatalf("5i text = %#v, want Text(a)", evs[1])
+	}
 }
 
 func TestMacOSOrderedFalseRegression(t *testing.T) {
@@ -645,24 +734,8 @@ func TestMacOSOrderedFalseRegression(t *testing.T) {
 		t.Fatalf("ordered=false order/fields = %#v", evs)
 	}
 
-	// Regression: Korean-style commit+doCommand under ordered=false emits KeyEvent first,
-	// then Composition(Done: true), then TextEvent(Passthrough: true).
-	initObjcRuntimeHelpers()
-	origClass := objcGetClass(view)
-	mockCtx := objc.ID(mockInputContextClass()).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
-	defer func() {
-		ggwd.RunOnMainThreadForTest(func() {
-			mockIMEHandlerMu.Lock()
-			delete(mockViewCtxs, view)
-			delete(mockIMEHandlers, mockCtx)
-			mockIMEHandlerMu.Unlock()
-			objcSetClass(view, origClass)
-			mockCtx.Send(objc.RegisterName("release"))
-		})
-	}()
 	selSetMarked := objc.RegisterName("setMarkedText:selectedRange:replacementRange:")
 	selInsertText := objc.RegisterName("insertText:replacementRange:")
-	selDoCommand := objc.RegisterName("doCommandBySelector:")
 	selAutorelease := objc.RegisterName("autorelease")
 	nsStr := func(s string) objc.ID {
 		return cocoa.NSString_alloc().InitWithUTF8String(s).ID.Send(selAutorelease)
@@ -673,11 +746,8 @@ func TestMacOSOrderedFalseRegression(t *testing.T) {
 	})
 	ggwd.DrainEventsForTest()
 
-	// Under ordered=false, keyDown: calls interpretKeyEvents:, which calls insertText: and doCommandBySelector:.
-	// Simulate that exact sequence inside keyDown: by driving interpretKey on a synthetic Return via view selectors.
+	// Return under ordered=false emits KeyEvent without ConsumedByIME.
 	ggwd.RunOnMainThreadForTest(func() {
-		// Sending Return keyDown runs interpretKeyEvents: which calls doCommandBySelector:insertNewline:;
-		// also verify direct insertText+doCommand inside a non-ordered interpretKey window preserves Passthrough=true.
 		view.Send(selKeyDown, newTestKeyEvent(nsWindow, "\r", 0x24, 0))
 	})
 	evs = ggwd.DrainEventsForTest()
@@ -690,7 +760,6 @@ func TestMacOSOrderedFalseRegression(t *testing.T) {
 	// Commit "한" directly under ordered=false: unmark Done precedes TextEvent.
 	ggwd.RunOnMainThreadForTest(func() {
 		view.Send(selInsertText, nsStr("한"), noRange)
-		_ = selDoCommand
 	})
 	evs = ggwd.DrainEventsForTest()
 	if len(evs) != 2 {
@@ -833,6 +902,53 @@ func TestMacOSCandidateMousePairingAndAppClickPreservesMarkedText(t *testing.T) 
 	evs = ggwd.DrainEventsForTest()
 	if len(evs) != 2 {
 		t.Fatalf("post-candidate app click = %#v, want 2 MouseButtonEvents", evs)
+	}
+
+	// 3. H1: ordered characterIndexForPoint: returns NSNotFound; with before == "" and
+	// marked text, an app click (handleEvent: inspects characterIndexForPoint: and returns false)
+	// delivers both MouseButtonEvents without swallowing the click.
+	selCharIdx := objc.RegisterName("characterIndexForPoint:")
+	var charIdx uintptr
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("한"), nsRange{Location: 1, Length: 0}, noRange)
+		charIdx = cocoa.Send[uintptr](view, selCharIdx, cocoa.NSPoint{X: 30, Y: 40})
+	})
+	if charIdx != uintptr(math.MaxInt) {
+		t.Fatalf("ordered characterIndexForPoint: = %#x, want NSNotFound (%#x)", charIdx, uintptr(math.MaxInt))
+	}
+	ggwd.DrainEventsForTest()
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool {
+		idx := cocoa.Send[uintptr](view, selCharIdx, cocoa.NSPoint{X: 30, Y: 40})
+		return idx != uintptr(math.MaxInt) && idx < 1
+	}
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selMouseDown, newTestMouseEvent(nsWindow, nsEventLeftDown, 30, 40))
+		view.Send(selMouseUp, newTestMouseEvent(nsWindow, nsEventLeftUp, 30, 40))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("H1 before==\"\" marked app click = %#v, want 2 MouseButtonEvents", evs)
+	}
+
+	// 4. Medium 1: candidate click press followed by SetTextInputEnabled(false) before mouseUp:
+	// must NOT emit an orphaned MouseButtonEvent(Release).
+	mockIMEHandlerMu.Lock()
+	mockIMEHandlers[mockCtx] = func(objc.ID) bool { return true }
+	mockIMEHandlerMu.Unlock()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selMouseDown, newTestMouseEvent(nsWindow, nsEventLeftDown, 50, 60))
+	})
+	w.SetTextInputEnabled(false)
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selMouseUp, newTestMouseEvent(nsWindow, nsEventLeftUp, 50, 60))
+	})
+	evs = ggwd.DrainEventsForTest()
+	for _, ev := range evs {
+		if _, isMouse := ev.(ggwd.MouseButtonEvent); isMouse {
+			t.Fatalf("orphaned MouseButtonEvent after disable during candidate click: %#v", evs)
+		}
 	}
 }
 

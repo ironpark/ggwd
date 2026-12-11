@@ -530,6 +530,10 @@ func registerGLFWClasses() error {
 					handled := false
 					if ctx := self.Send(sel_inputContext); ctx != 0 {
 						handled = cocoa.Send[bool](ctx, sel_handleEvent, event)
+					} else {
+						eventArray := objc.ID(class_NSArray).Send(sel_arrayWithObject, event)
+						self.Send(sel_interpretKeyEvents, eventArray)
+						handled = tx.producedIME
 					}
 					res := window.endKeyTransaction(tx, handled)
 					window.flushIMEEvents(res)
@@ -558,6 +562,9 @@ func registerGLFWClasses() error {
 						return true
 					}
 					if mods&ModSuper != 0 && key == KeyPeriod {
+						if window.native.ordered && window.native.textEnabled && window.hasMarkedText() {
+							window.commitOrDiscardMarkedForShortcut()
+						}
 						window.inputKey(key, int(keyCode), Press, mods)
 						return true
 					}
@@ -922,6 +929,8 @@ func registerGLFWClasses() error {
 					}
 					str := cocoa.NSString{ID: characters}
 					s := str.String()
+					// Public ggwd always registers native.text; raw glfw callers in ordered mode
+					// must register SetTextCallback for insertText: to participate in transactions.
 					if window.native.textEnabled && window.native.text != nil {
 						window.insertNativeText(s, replacement)
 						return
@@ -932,7 +941,10 @@ func registerGLFWClasses() error {
 			},
 			{
 				Cmd: sel_characterIndexForPoint,
-				Fn: func(_ objc.ID, _ objc.SEL, _ cocoa.NSPoint) uintptr {
+				Fn: func(self objc.ID, _ objc.SEL, _ cocoa.NSPoint) uintptr {
+					if window := getGoWindow(self); window != nil && window.native.ordered {
+						return uintptr(math.MaxInt) // NSNotFound
+					}
 					return 0
 				},
 			},
