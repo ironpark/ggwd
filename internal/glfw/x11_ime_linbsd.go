@@ -122,9 +122,10 @@ func (w *Window) inputText(text string, plain bool) {
 // emitXIMText delivers a string committed by Xutf8LookupString across both the
 // native TextEvent callback (or per-rune character fallback) and exp/textinput,
 // dropping it everywhere if it matches a composition discarded by ResetInputContext.
-func (w *Window) emitXIMText(text string, mods ModifierKey, plain bool) {
+// It reports whether printable text was produced.
+func (w *Window) emitXIMText(text string, mods ModifierKey, plain bool) bool {
 	if w.consumeDiscardedText(text) {
-		return
+		return false
 	}
 	if w.native.composing {
 		w.clearPreedit()
@@ -150,6 +151,7 @@ func (w *Window) emitXIMText(text string, mods ModifierKey, plain bool) {
 	if plain && clean != "" && w.platform.textInputCallback != nil {
 		w.platform.textInputCallback(w, clean)
 	}
+	return plain && clean != ""
 }
 
 // The XIM callbacks registered for the on-the-spot input style. The nested

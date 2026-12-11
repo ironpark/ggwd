@@ -94,6 +94,7 @@ type remoteUI struct {
 	colorModeVal        colormode.ColorMode
 	haveColorMode       bool
 	gone                bool // the connection ended
+	protoVersion        uint16
 	// connReady is set once the viewer welcomed the app, and conn may be used from any goroutine.
 	connReady bool
 	// windowOpened is set once the first OpenWindow has been sent; app-level messages sent earlier
@@ -153,14 +154,16 @@ func (r *remoteUI) runApp(app App, options *RunOptions) error {
 	if !ok {
 		return fmt.Errorf("ggwd: the remote viewer at %s began with a %T, not a Welcome", r.path, m)
 	}
-	if welcome.Version != remote.Version {
-		return fmt.Errorf("ggwd: the remote viewer speaks protocol version %d; this app speaks %d", welcome.Version, remote.Version)
+	if welcome.Version < remote.MinVersion || welcome.Version > remote.Version {
+		return fmt.Errorf("ggwd: the remote viewer speaks protocol version %d; this app speaks %d..%d", welcome.Version, remote.MinVersion, remote.Version)
 	}
+	r.protoVersion = welcome.Version
+	c.SetVersion(r.protoVersion)
 	var info ggfxremote.Info
 	if err := info.UnmarshalBinary(welcome.Driver); err != nil {
 		return fmt.Errorf("ggwd: the remote viewer's driver: %w", err)
 	}
-	if err := c.Send(&remote.Hello{Version: remote.Version, PID: os.Getpid()}); err != nil {
+	if err := c.Send(&remote.Hello{Version: r.protoVersion, PID: os.Getpid()}); err != nil {
 		return err
 	}
 
@@ -755,6 +758,7 @@ func (r *remoteUI) read() {
 			r.applySystemColorMode(m, true)
 		case *remote.Input:
 			if w := r.windowByID(m.WindowID); w != nil && !w.closed.Load() {
+				w.noteRemoteInput(m)
 				if ev := inputEvent(w, m); ev != nil {
 					u.pushEvent(ev)
 				}
@@ -1524,13 +1528,13 @@ func inputEvent(w AppWindow, in *remote.Input) Event {
 	case remote.InputScroll:
 		return ScrollEvent{Window: w, X: in.X, Y: in.Y, Line: in.Line, Modifiers: modsFromRemote(in.Mods), Phase: ScrollPhase(in.Phase), Precise: in.Precise}
 	case remote.InputKey:
-		return KeyEvent{Window: w, Key: Key(in.Key), Pressed: in.Pressed, Repeat: in.Repeat, Modifiers: modsFromRemote(in.Mods)}
+		return KeyEvent{Window: w, Key: Key(in.Key), Pressed: in.Pressed, Repeat: in.Repeat, Modifiers: modsFromRemote(in.Mods), ConsumedByIME: in.ConsumedByIME}
 	case remote.InputText:
 		return TextEvent{Window: w, Text: in.Text, ReplacementStart: in.Start, ReplacementEnd: in.End,
-			HasReplacement: in.HasReplacement, Passthrough: in.Passthrough}
+			HasReplacement: in.HasReplacement, Passthrough: in.Passthrough, Seq: in.IMESeq}
 	case remote.InputComposition:
 		return CompositionEvent{Window: w, Text: in.Text, Start: in.Start, End: in.End,
-			ReplacementStart: in.ReplStart, ReplacementEnd: in.ReplEnd, HasReplacement: in.HasReplacement, Done: in.Done}
+			ReplacementStart: in.ReplStart, ReplacementEnd: in.ReplEnd, HasReplacement: in.HasReplacement, Done: in.Done, Seq: in.IMESeq}
 	case remote.InputDrag:
 		var files fs.FS
 		if len(in.Paths) > 0 {

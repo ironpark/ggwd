@@ -31,6 +31,7 @@ import (
 	"image/png"
 	"io/fs"
 	"math"
+	"sync"
 
 	"github.com/ironpark/ggwd"
 	"github.com/ironpark/ggwd/remote"
@@ -67,15 +68,15 @@ func Input(ev ggwd.Event) (remote.Input, bool) {
 	case ggwd.ScrollEvent:
 		return remote.Input{Kind: remote.InputScroll, X: ev.X, Y: ev.Y, Line: ev.Line, Mods: Mods(ev.Modifiers), Phase: int(ev.Phase), Precise: ev.Precise}, true
 	case ggwd.KeyEvent:
-		return remote.Input{Kind: remote.InputKey, Key: int(ev.Key), Pressed: ev.Pressed, Repeat: ev.Repeat, Mods: Mods(ev.Modifiers)}, true
+		return remote.Input{Kind: remote.InputKey, Key: int(ev.Key), Pressed: ev.Pressed, Repeat: ev.Repeat, Mods: Mods(ev.Modifiers), ConsumedByIME: ev.ConsumedByIME}, true
 	case ggwd.TextEvent:
-		in := remote.Input{Kind: remote.InputText, Text: ev.Text, Passthrough: ev.Passthrough}
+		in := remote.Input{Kind: remote.InputText, Text: ev.Text, Passthrough: ev.Passthrough, IMESeq: ev.Seq}
 		if r := ev.Replacement; r != nil {
 			in.HasReplacement, in.Start, in.End = true, r.Start, r.End
 		}
 		return in, true
 	case ggwd.CompositionEvent:
-		in := remote.Input{Kind: remote.InputComposition, Text: ev.Text, Start: ev.Start, End: ev.End, Done: ev.Done}
+		in := remote.Input{Kind: remote.InputComposition, Text: ev.Text, Start: ev.Start, End: ev.End, Done: ev.Done, IMESeq: ev.Seq}
 		if r := ev.Replacement; r != nil {
 			in.HasReplacement, in.ReplStart, in.ReplEnd = true, r.Start, r.End
 		}
@@ -233,13 +234,48 @@ func SetCursor(w *ggwd.Window, c *remote.SetCursor) {
 	w.SetCursorMode(ggwd.CursorMode(c.Mode))
 }
 
+var (
+	viewerResetMu       sync.Mutex
+	viewerResetCounters = map[*ggwd.Window]uint64{}
+)
+
+func claimResetCounter(w *ggwd.Window, counter uint64) bool {
+	if counter == 0 {
+		return false
+	}
+	viewerResetMu.Lock()
+	defer viewerResetMu.Unlock()
+	if prev := viewerResetCounters[w]; counter <= prev {
+		return false
+	}
+	viewerResetCounters[w] = counter
+	return true
+}
+
+func clearResetCounter(w *ggwd.Window) {
+	viewerResetMu.Lock()
+	delete(viewerResetCounters, w)
+	viewerResetMu.Unlock()
+}
+
 // SetTextInput applies the app's text input state to w: the platform's input methods then
 // compose into w where the app's caret is, and their CompositionEvents and TextEvents go to the
 // app as Input.
 func SetTextInput(w *ggwd.Window, t *remote.TextInput) {
+	if w == nil || t == nil {
+		return
+	}
+	w.SetTextInputOrdered(t.Ordered)
+	if claimResetCounter(w, t.ResetCounter) {
+		w.ResetTextInput(t.ResetUpToSeq)
+	}
 	if t.Enabled {
 		w.SetTextInputRect(t.X, t.Y, t.Width, t.Height)
-		w.SetTextInputContext(t.Before, t.After)
+		if t.HasContextSeq {
+			w.SetTextInputContextAt(t.Before, t.After, t.ContextSeq)
+		} else {
+			w.SetTextInputContext(t.Before, t.After)
+		}
 	}
 	w.SetTextInputEnabled(t.Enabled)
 }
@@ -337,6 +373,7 @@ func ResetWindow(w *ggwd.Window) {
 	if w == nil {
 		return
 	}
+	clearResetCounter(w)
 	SetCursor(w, &remote.SetCursor{Shape: uint8(ggwd.CursorShapeDefault), Mode: uint8(ggwd.CursorModeVisible)})
 	SetTextInput(w, &remote.TextInput{})
 	w.SetMousePassthrough(false)

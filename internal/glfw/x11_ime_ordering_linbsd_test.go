@@ -628,3 +628,148 @@ func TestCallXIMSyncWithoutMark(t *testing.T) {
 		t.Fatal("events queued as put back")
 	}
 }
+
+func TestX11OrderedConsumedByIMEAndResetTextInput(t *testing.T) {
+	f, w := newFakeXlib(t, true)
+	stub(t, &activePlatform, PlatformX11)
+	const keycodeA uint32 = 38
+	const keycodeEnter uint32 = 36
+	_glfw.platformWindow.keycodes[keycodeA] = KeyA
+	_glfw.platformWindow.keycodes[keycodeEnter] = KeyEnter
+
+	var log []string
+	var lastTextSeq uint64
+	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, mods ModifierKey, consumed bool) {
+		if action == Press {
+			log = append(log, fmt.Sprintf("key:%v:%v:%v", key, mods, consumed))
+		}
+	}
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, seq uint64) {
+		log = append(log, fmt.Sprintf("comp:%q:%v:%d", text, done, seq))
+	})
+	w.SetTextCallback(func(text string, _, _ int, _, _ bool, seq uint64) {
+		lastTextSeq = seq
+		log = append(log, fmt.Sprintf("text:%q:%d", text, seq))
+	})
+
+	forwardKey := func(k _XKeyEvent) ximMessage {
+		var ev _XEvent
+		*ev.xkey() = k
+		return forward(ev)
+	}
+
+	// 1. ordered=false preserves KeyEvent(ConsumedByIME:false) before TextEvent.
+	w.SetTextInputOrdered(false)
+	f.onKey = func(k _XKeyEvent) []ximMessage {
+		f.commits = append(f.commits, "a")
+		return []ximMessage{forwardKey(k)}
+	}
+	f.queue = []_XEvent{keyEvent(_KeyPress, keycodeA, 1, 100)}
+	var ev _XEvent
+	f.nextEvent(testDisplay, &ev)
+	if err := processEvent(&ev); err != nil {
+		t.Fatal(err)
+	}
+	// Forwarded unfiltered copy arrives next.
+	f.nextEvent(testDisplay, &ev)
+	if err := processEvent(&ev); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(log, []string{"key:65:0:false", `text:"a":1`}) {
+		t.Fatalf("ordered=false log = %v", log)
+	}
+
+	// 2. ordered=true: printable lookup emits TextEvent BEFORE KeyEvent(ConsumedByIME:true).
+	log = nil
+	w.SetTextInputOrdered(true)
+	f.onKey = func(k _XKeyEvent) []ximMessage {
+		f.commits = append(f.commits, "b")
+		return []ximMessage{forwardKey(k)}
+	}
+	f.queue = []_XEvent{keyEvent(_KeyPress, keycodeB, 2, 200)}
+	f.nextEvent(testDisplay, &ev)
+	_ = processEvent(&ev)
+	f.nextEvent(testDisplay, &ev)
+	_ = processEvent(&ev)
+	if !slices.Equal(log, []string{`text:"b":2`, "key:66:0:true"}) {
+		t.Fatalf("ordered=true printable log = %v", log)
+	}
+
+	// 3. ordered=true: Enter control char ("\r") and Ctrl+B / Alt+B get ConsumedByIME=false.
+	log = nil
+	f.onKey = func(k _XKeyEvent) []ximMessage {
+		f.commits = append(f.commits, "\r")
+		return []ximMessage{forwardKey(k)}
+	}
+	f.queue = []_XEvent{keyEvent(_KeyPress, keycodeEnter, 3, 300)}
+	f.nextEvent(testDisplay, &ev)
+	_ = processEvent(&ev)
+	f.nextEvent(testDisplay, &ev)
+	_ = processEvent(&ev)
+	if !slices.Equal(log, []string{"key:257:0:false"}) {
+		t.Fatalf("ordered=true Enter log = %v", log)
+	}
+
+	log = nil
+	f.onKey = func(k _XKeyEvent) []ximMessage {
+		f.commits = append(f.commits, "b")
+		return []ximMessage{forwardKey(k)}
+	}
+	ctrlEv := keyEvent(_KeyPress, keycodeB, 4, 400)
+	ctrlEv.xkey().State = _ControlMask
+	f.queue = []_XEvent{ctrlEv}
+	f.nextEvent(testDisplay, &ev)
+	_ = processEvent(&ev)
+	f.nextEvent(testDisplay, &ev)
+	_ = processEvent(&ev)
+	if !slices.Equal(log, []string{fmt.Sprintf("key:66:%d:false", ModControl)}) {
+		t.Fatalf("ordered=true Ctrl+B log = %v", log)
+	}
+
+	// 4. ResetTextInput(upToSeq) stale guard + xmbResetIC + discardedText + Done emission.
+	log = nil
+	w.platform.preeditText = []rune("한")
+	w.inputPreedit() // seq=3, imeUserSeq=3
+	seqPreedit := w.native.imeUserSeq
+	if seqPreedit <= lastTextSeq {
+		t.Fatalf("expected imeUserSeq (%d) > lastTextSeq (%d)", seqPreedit, lastTextSeq)
+	}
+
+	// Stale SetTextInputContextAt and ResetTextInput must be ignored.
+	w.SetTextInputContextAt("stale", "", lastTextSeq)
+	if w.native.before != "ab" {
+		t.Fatalf("stale SetTextInputContextAt overwrote before=%q", w.native.before)
+	}
+	w.ResetTextInput(lastTextSeq)
+	if !w.native.composing {
+		t.Fatal("stale ResetTextInput cleared composing")
+	}
+
+	// Up-to-date ResetTextInput resets XIM, records discardedText, emits Done without advancing imeUserSeq.
+	log = nil
+	resetCalls := 0
+	stub(t, &xmbResetIC, func(uintptr) uintptr {
+		resetCalls++
+		f.request()
+		return 0
+	})
+	w.ResetTextInput(seqPreedit)
+	if resetCalls != 1 || w.native.composing || w.platform.discardedText != "한" {
+		t.Fatalf("ResetTextInput state: resetCalls=%d composing=%v discarded=%q", resetCalls, w.native.composing, w.platform.discardedText)
+	}
+	if w.native.imeUserSeq != seqPreedit {
+		t.Fatalf("imeUserSeq changed on reset: %d != %d", w.native.imeUserSeq, seqPreedit)
+	}
+	if len(log) != 1 || log[0] != `comp:"":true:4` {
+		t.Fatalf("ResetTextInput log = %v, want [comp:\"\":true:4]", log)
+	}
+	// Late discarded commit from XIM is suppressed.
+	if w.emitXIMText("한", 0, true) {
+		t.Fatal("discarded text was not suppressed")
+	}
+	// Paired SetTextInputContextAt at seqPreedit succeeds.
+	w.SetTextInputContextAt("clean", "tail", seqPreedit)
+	if w.native.before != "clean" || w.native.after != "tail" {
+		t.Fatalf("context after reset = (%q, %q)", w.native.before, w.native.after)
+	}
+}

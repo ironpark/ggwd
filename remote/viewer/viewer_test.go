@@ -31,11 +31,13 @@ func TestInput(t *testing.T) {
 	}{
 		{ggwd.MouseButtonEvent{Button: ggwd.MouseButtonRight, Pressed: true, X: 1, Y: 2, Modifiers: ggwd.Mods{Shift: true, Meta: true}},
 			remote.Input{Kind: remote.InputMouseButton, Button: int(ggwd.MouseButtonRight), Pressed: true, X: 1, Y: 2, Mods: remote.ModShift | remote.ModMeta}},
-		{ggwd.CompositionEvent{Text: "한", Start: 0, End: 3, Done: true},
-			remote.Input{Kind: remote.InputComposition, Text: "한", Start: 0, End: 3, Done: true}},
+		{ggwd.KeyEvent{Key: ggwd.KeyA, Pressed: true, ConsumedByIME: true},
+			remote.Input{Kind: remote.InputKey, Key: int(ggwd.KeyA), Pressed: true, ConsumedByIME: true}},
+		{ggwd.CompositionEvent{Text: "한", Start: 0, End: 3, Done: true, Seq: 7},
+			remote.Input{Kind: remote.InputComposition, Text: "한", Start: 0, End: 3, Done: true, IMESeq: 7}},
 		{ggwd.CompositionEvent{Text: "매", Start: 3, End: 3, Replacement: &ggwd.TextRange{Start: -3, End: 0}},
 			remote.Input{Kind: remote.InputComposition, Text: "매", Start: 3, End: 3, HasReplacement: true, ReplStart: -3, ReplEnd: 0}},
-		{ggwd.TextEvent{Text: "가"}, remote.Input{Kind: remote.InputText, Text: "가"}},
+		{ggwd.TextEvent{Text: "가", Seq: 9}, remote.Input{Kind: remote.InputText, Text: "가", IMESeq: 9}},
 		{ggwd.TextEvent{Text: "가", Replacement: &ggwd.TextRange{Start: 2, End: 5}, Passthrough: true},
 			remote.Input{Kind: remote.InputText, Text: "가", HasReplacement: true, Start: 2, End: 5, Passthrough: true}},
 		// A file system of no real files, as a test's, has no paths to forward.
@@ -110,4 +112,10 @@ func TestResetAndColorMode(t *testing.T) {
 	if got := ggwd.PreferredColorMode(); got != ggwd.ColorModeUnknown {
 		t.Fatalf("PreferredColorMode after Reset = %v, want Unknown", got)
 	}
+}
+
+func TestSetTextInputResetCounterEdge(t *testing.T) {
+	// Zero window is a safe no-op.
+	viewer.SetTextInput(nil, &remote.TextInput{Ordered: true, ResetCounter: 1})
+	viewer.ResetWindow(nil)
 }

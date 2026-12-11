@@ -1274,10 +1274,21 @@ func processEventWithOptions(event *_XEvent, skipFilter bool) error {
 		if window.platform.ic == 0 {
 			var keysym _KeySym
 			xLookupString(event.xkey(), nil, 0, &keysym, 0)
+			codepoint, ok := keySym2Unicode(uint32(keysym))
+
+			if window.native.ordered && window.native.textEnabled {
+				consumedByIME := ok && plain && isTextCodepoint(codepoint)
+				if ok {
+					window.inputChar(codepoint, mods, plain)
+					window.inputText(string(codepoint), plain)
+				}
+				window.inputKeyEx(key, keycode, Press, mods, consumedByIME)
+				return nil
+			}
 
 			window.inputKey(key, keycode, Press, mods)
 
-			if codepoint, ok := keySym2Unicode(uint32(keysym)); ok {
+			if ok {
 				window.inputChar(codepoint, mods, plain)
 				window.inputText(string(codepoint), plain)
 			}
@@ -1299,6 +1310,19 @@ func processEventWithOptions(event *_XEvent, skipFilter bool) error {
 			window.deferXIMSpotLocation()
 		}
 
+		var lookupText string
+		var hasLookup bool
+		if !filtered {
+			lookupText, hasLookup = lookupXIMText(window.platform.ic, event.xkey())
+		}
+
+		consumedByIME := false
+		if window.native.ordered {
+			if hasLookup && window.emitXIMText(lookupText, mods, plain) && window.native.textEnabled {
+				consumedByIME = true
+			}
+		}
+
 		// HACK: Do not report the key press events duplicated by XIM
 		//       Duplicate key releases are filtered out implicitly by
 		//       the GLFW key repeat logic in inputKey
@@ -1309,35 +1333,16 @@ func processEventWithOptions(event *_XEvent, skipFilter bool) error {
 		diff := event.xkey().Time - window.platform.keyPressTimes[keycode]
 		if diff == event.xkey().Time || (diff > 0 && diff < 1<<31) {
 			if keycode != 0 {
-				window.inputKey(key, keycode, Press, mods)
+				window.inputKeyEx(key, keycode, Press, mods, consumedByIME)
 			}
 
 			window.platform.keyPressTimes[keycode] = event.xkey().Time
 		}
 
-		if !filtered {
-			var status int32
-			buffer := make([]byte, 100)
-			chars := buffer
-
-			count := xutf8LookupString(window.platform.ic,
-				event.xkey(),
-				chars, int32(len(buffer)-1),
-				nil, &status)
-
-			if status == _XBufferOverflow {
-				chars = make([]byte, count+1)
-				count = xutf8LookupString(window.platform.ic,
-					event.xkey(),
-					chars, count,
-					nil, &status)
-			}
-
-			if status == _XLookupChars || status == _XLookupBoth {
-				// The input method commits a whole string at once, so deliver it
-				// atomically after filtering any composition discarded by reset.
-				window.emitXIMText(string(chars[:count]), mods, plain)
-			}
+		if !window.native.ordered && hasLookup {
+			// The input method commits a whole string at once, so deliver it
+			// atomically after filtering any composition discarded by reset.
+			window.emitXIMText(lookupText, mods, plain)
 		}
 
 		return nil
@@ -3041,6 +3046,22 @@ func x11SetClipboardString(str string) error {
 		return fmt.Errorf("glfw: x11: failed to become owner of clipboard selection: %w", PlatformError)
 	}
 	return nil
+}
+
+func lookupXIMText(ic uintptr, xkey *_XKeyEvent) (string, bool) {
+	var status int32
+	buffer := make([]byte, 100)
+	chars := buffer
+
+	count := xutf8LookupString(ic, xkey, chars, int32(len(buffer)-1), nil, &status)
+	if status == _XBufferOverflow {
+		chars = make([]byte, count+1)
+		count = xutf8LookupString(ic, xkey, chars, count, nil, &status)
+	}
+	if status == _XLookupChars || status == _XLookupBoth {
+		return string(chars[:count]), true
+	}
+	return "", false
 }
 
 func x11GetClipboardString() (string, error) {

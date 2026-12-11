@@ -811,6 +811,11 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 			break
 		}
 
+		consumedByIME := false
+		if uMsg == _WM_KEYDOWN && action == Press && window.native.textEnabled && window.native.ordered && mods&(ModControl|ModSuper) == 0 {
+			consumedByIME = win32PeekCharConsumed(hWnd)
+		}
+
 		if action == Release && wParam == _VK_SHIFT {
 			// HACK: Release both Shift keys on Shift up event, as when both
 			//       are pressed the first release does not emit any event
@@ -822,7 +827,7 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 			window.inputKey(key, int(scancode), Press, mods)
 			window.inputKey(key, int(scancode), Release, mods)
 		} else {
-			window.inputKey(key, int(scancode), action, mods)
+			window.inputKeyEx(key, int(scancode), action, mods, consumedByIME)
 		}
 
 	case _WM_LBUTTONDOWN, _WM_RBUTTONDOWN, _WM_MBUTTONDOWN, _WM_XBUTTONDOWN, _WM_LBUTTONUP, _WM_RBUTTONUP, _WM_MBUTTONUP, _WM_XBUTTONUP:
@@ -2813,6 +2818,21 @@ func (w *Window) pageHeight() float64 {
 		yscale = xscale
 	}
 	return logicalPageHeight(h, yscale)
+}
+
+func isWin32CharMessageConsumed(msg uint32, wParam uintptr) bool {
+	if msg != _WM_CHAR && msg != _WM_DEADCHAR {
+		return false
+	}
+	return isTextCodepoint(rune(wParam))
+}
+
+func win32PeekCharConsumed(hWnd windows.HWND) bool {
+	var charMsg _MSG
+	if !_PeekMessageW(&charMsg, hWnd, _WM_CHAR, _WM_DEADCHAR, _PM_NOREMOVE) {
+		return false
+	}
+	return isWin32CharMessageConsumed(charMsg.message, uintptr(charMsg.wParam))
 }
 
 func (w *Window) platformSetTextInputContext() {}

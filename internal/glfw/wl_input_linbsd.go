@@ -1603,6 +1603,12 @@ func wlHandleKeyboardEvent(proxy uintptr, opcode uint32, args []wlArg) {
 			seat.repeatActive = false
 		}
 
+		if action == Press && w.native.ordered && w.native.textEnabled {
+			consumedByIME := wlEmitKeyText(w, xkbKeycode)
+			w.inputKeyEx(glfwKey, int(scancode), action, seat.xkbMods, consumedByIME)
+			return
+		}
+
 		w.inputKey(glfwKey, int(scancode), action, seat.xkbMods)
 
 		if action == Press && seat.keyboardFocus == w {
@@ -1621,14 +1627,26 @@ func wlHandleKeyboardEvent(proxy uintptr, opcode uint32, args []wlArg) {
 	}
 }
 
-func wlEmitKeyText(w *Window, xkbKeycode uint32) {
+func hasTextCodepoint(s string) bool {
+	for _, r := range s {
+		if isTextCodepoint(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func wlEmitKeyText(w *Window, xkbKeycode uint32) bool {
 	seat := &_glfw.platformWindow.wl.seat
-	if w == nil || seat.xkbState == 0 {
-		return
+	if w == nil {
+		return false
 	}
 	// Do not synthesize xkb characters while zwp_text_input_v3 is actively composing.
 	if w.native.composing {
-		return
+		return w.native.textEnabled && seat.xkbMods&(ModControl|ModSuper) == 0
+	}
+	if seat.xkbState == 0 {
+		return false
 	}
 
 	plain := seat.xkbMods&(ModControl|ModAlt|ModSuper) == 0
@@ -1639,10 +1657,10 @@ func wlEmitKeyText(w *Window, xkbKeycode uint32) {
 			xkbComposeStateFeed(seat.xkbComposeState, sym)
 			switch xkbComposeStateGetStatus(seat.xkbComposeState) {
 			case xkbComposeComposing:
-				return
+				return w.native.textEnabled && plain
 			case xkbComposeCancelled:
 				xkbComposeStateReset(seat.xkbComposeState)
-				return
+				return false
 			case xkbComposeComposed:
 				var buf [64]byte
 				n := xkbComposeStateGetUTF8(seat.xkbComposeState, &buf[0], uintptr(len(buf)))
@@ -1656,8 +1674,9 @@ func wlEmitKeyText(w *Window, xkbKeycode uint32) {
 						w.inputChar(r, seat.xkbMods, plain)
 					}
 					w.inputText(text, plain)
+					return w.native.textEnabled && plain && hasTextCodepoint(text)
 				}
-				return
+				return false
 			}
 		}
 	}
@@ -1667,8 +1686,10 @@ func wlEmitKeyText(w *Window, xkbKeycode uint32) {
 			r := rune(cp)
 			w.inputChar(r, seat.xkbMods, plain)
 			w.inputText(string(r), plain)
+			return w.native.textEnabled && plain && isTextCodepoint(r)
 		}
 	}
+	return false
 }
 
 func wlCancelKeyRepeat() {
@@ -1724,6 +1745,11 @@ func wlDispatchKeyRepeatAt(seat *wlSeatState, now time.Time) {
 	seat.repeatNextAt = next
 
 	w := seat.keyboardFocus
+	if w.native.ordered && w.native.textEnabled {
+		consumedByIME := wlEmitKeyText(w, seat.repeatKeycode)
+		w.inputKeyEx(seat.repeatKey, seat.repeatScancode, Press, seat.xkbMods, consumedByIME)
+		return
+	}
 	// Pass Press while w.keys[key] == Press so inputKey keeps w.keys[key] == Press
 	// and reports Action Repeat to the key callback.
 	w.inputKey(seat.repeatKey, seat.repeatScancode, Press, seat.xkbMods)

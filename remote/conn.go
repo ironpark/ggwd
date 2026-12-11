@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,15 +31,31 @@ import (
 type Conn struct {
 	c *net.UnixConn
 
-	sendM sync.Mutex
+	version atomic.Uint32
+	sendM   sync.Mutex
 
 	buf []byte // received and not yet decoded
 	fds []int  // files received and not yet given to a SharedMemory (unix systems)
 }
 
-// NewConn returns the protocol's end of c.
+// NewConn returns the protocol's end of c, speaking [Version] by default.
 func NewConn(c *net.UnixConn) *Conn {
-	return &Conn{c: c}
+	conn := &Conn{c: c}
+	conn.version.Store(uint32(Version))
+	return conn
+}
+
+// SetVersion sets the negotiated protocol version used to encode and decode messages on c.
+func (c *Conn) SetVersion(v uint16) {
+	if v == 0 {
+		v = Version
+	}
+	c.version.Store(uint32(v))
+}
+
+// Version returns the protocol version configured on c.
+func (c *Conn) Version() uint16 {
+	return uint16(c.version.Load())
 }
 
 // Dial connects to the viewer at path, trying again for DialTimeout while nothing listens there.
@@ -58,7 +75,7 @@ func Dial(path string) (*Conn, error) {
 
 // Send sends m. A SharedMemory's file goes with it where the system passes files.
 func (c *Conn) Send(m Message) error {
-	b := Encode(m)
+	b := EncodeVersion(m, c.Version())
 	c.sendM.Lock()
 	defer c.sendM.Unlock()
 	if sm, ok := m.(*SharedMemory); ok {
@@ -86,7 +103,7 @@ func (c *Conn) Receive() (Message, error) {
 				return nil, fmt.Errorf("remote: a frame of %d bytes", n)
 			}
 			if len(c.buf) >= 4+int(n) {
-				m, err := Decode(c.buf[4 : 4+n])
+				m, err := DecodeVersion(c.buf[4:4+n], c.Version())
 				c.buf = c.buf[4+n:]
 				if err != nil {
 					return nil, err

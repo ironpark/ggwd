@@ -279,6 +279,7 @@ const (
 	_WM_CLOSE                                                  = 0x0010
 	_WM_COPYDATA                                               = 0x004a
 	_WM_COPYGLOBALDATA                                         = 0x0049
+	_WM_DEADCHAR                                               = 0x0103
 	_WM_DISPLAYCHANGE                                          = 0x007e
 	_WM_DPICHANGED                                             = 0x02e0
 	_WM_DROPFILES                                              = 0x0233

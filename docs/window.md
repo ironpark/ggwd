@@ -157,8 +157,11 @@ func (w *Window) Monitor() *Monitor
 func (w *Window) CursorShape(); SetCursorShape(CursorShape)
 func (w *Window) CursorMode(); SetCursorMode(CursorMode)
 func (w *Window) SetTextInputEnabled(bool)
-func (w *Window) SetTextInputRect(x, y, width, height float64) // caret in client DIP
+func (w *Window) SetTextInputOrdered(bool)                            // opt-in IME-before-Key ordering and ConsumedByIME
+func (w *Window) ResetTextInput(upToSeq uint64)                       // generation-safe cancel of native IME composition
+func (w *Window) SetTextInputRect(x, y, width, height float64)        // caret in client DIP
 func (w *Window) SetTextInputContext(before, after string)
+func (w *Window) SetTextInputContextAt(before, after string, seq uint64)
 
 func (m *Monitor) Name() string // for people: on Windows mostly "Generic PnP Monitor"
 func (m *Monitor) ID() string   // to save: unique among the monitors, kept across restarts
@@ -225,9 +228,9 @@ Events. Every event but `StartEvent`, `WakeEvent`, `SystemColorModeEvent` and
 | `WindowStateEvent` | `State WindowState` | minimized, maximized, fullscreen or restored, by the app, the user or the platform; the browser reports fullscreen alone |
 | `CloseEvent` | | the user asked to close; the window closes after the event unless `KeepOpen()` was called |
 | `ClosedEvent` | | the window closed; its last event, after which its methods do nothing |
-| `KeyEvent` | `Key`, `Pressed`, `Repeat bool`, `Modifiers Mods` | OS key repeat; modifiers captured at the event, before later releases |
-| `TextEvent` | `Text string`, `Replacement *TextRange`, `Passthrough bool` | committed text; `Replacement` is the UTF-8 byte range around the supplied context's caret that the text replaces, or nil |
-| `CompositionEvent` | `Text string`, `Start, End int`, `Done bool` | macOS, Windows, X11 and Wayland marked text; selection is UTF-8 bytes within Text; Done ends the composition with empty Text |
+| `KeyEvent` | `Key`, `Pressed`, `Repeat bool`, `Modifiers Mods`, `ConsumedByIME bool` | OS key repeat; modifiers captured at the event, before later releases; `ConsumedByIME` is set in ordered mode when the IME took the press |
+| `TextEvent` | `Text string`, `Replacement *TextRange`, `Passthrough bool`, `Seq uint64` | committed text; `Replacement` is the UTF-8 byte range around the supplied context's caret that the text replaces, or nil; `Seq` is the main-thread IME sequence |
+| `CompositionEvent` | `Text string`, `Start, End int`, `Replacement *TextRange`, `Done bool`, `Seq uint64` | macOS, Windows, X11 and Wayland marked text; selection is UTF-8 bytes within Text; Done ends the composition with empty Text; `Seq` is the main-thread IME sequence |
 | `MouseMoveEvent` | `X, Y float64`, `Modifiers Mods` | modifiers held as the cursor moved |
 | `MouseEnterEvent` | `Entered bool` | the cursor entered or left the client area |
 | `MouseButtonEvent` | `Button`, `Pressed`, `X, Y`, `Modifiers Mods` | modifiers held at the press, even one pressed while another window had the focus |
@@ -254,9 +257,15 @@ Native input and accessibility hooks are per window and main-thread marshalled.
 Text input is initially enabled. SetTextInputEnabled(false) cancels composition
 while leaving plain committed characters and keyboard focus available. Enable it
 when an editor gains focus, update the caret rectangle after layout or scrolling,
-and supply the surrounding text with SetTextInputContext. Do not disable it
+and supply the surrounding text with `SetTextInputContext` (or `SetTextInputContextAt`
+with the last observed IME `Seq` to drop stale snapshots). Do not disable it
 between commits: a Korean IME can commit a syllable and mark the next one in the
-same OS event. CompositionEvent and TextEvent retain their native order.
+same OS event. By default (`SetTextInputOrdered(false)`), `CompositionEvent`
+and `TextEvent` retain their native order; enabling `SetTextInputOrdered(true)`
+delivers IME output ahead of `KeyEvent(Press)` with `ConsumedByIME` populated.
+Use `ResetTextInput(upToSeq)` to cancel active composition cleanly without
+disabling the input context (browser is a no-op; older v7 remote viewers toggle
+`Enabled`).
 
 macOS uses the existing content view as its NSTextInputClient. Its native
 selection and replacement ranges are converted from UTF-16 to UTF-8. Windows

@@ -52,9 +52,11 @@ var messages = []Message{
 	&WindowRequest{WindowID: 1, Request: RequestStartDrag},
 	&WindowRequest{WindowID: 2, Request: RequestFullscreenEnter},
 	&TextInput{WindowID: 1, Enabled: true, X: 10, Y: 20.5, Width: 1, Height: 18, Before: "안녕", After: "하세요"},
-	&Input{WindowID: 1, Seq: 8, Kind: InputComposition, Text: "한", Start: 0, End: 3},
-	&Input{WindowID: 1, Seq: 9, Kind: InputText, Text: "한", HasReplacement: true, Start: 0, End: 3, Passthrough: true},
-	&Input{WindowID: 2, Seq: 10, Kind: InputDrop, X: 5, Y: 6, Paths: []string{"/tmp/a b", "/tmp/c"}},
+	&TextInput{WindowID: 1, Enabled: true, X: 10, Y: 20.5, Width: 1, Height: 18, Before: "ab", After: "cd", Ordered: true, ResetCounter: 3, ResetUpToSeq: 2, HasContextSeq: true, ContextSeq: 2},
+	&Input{WindowID: 1, Seq: 8, Kind: InputComposition, Text: "한", Start: 0, End: 3, IMESeq: 4},
+	&Input{WindowID: 1, Seq: 9, Kind: InputText, Text: "한", HasReplacement: true, Start: 0, End: 3, Passthrough: true, IMESeq: 5},
+	&Input{WindowID: 1, Seq: 10, Kind: InputKey, Key: 65, Pressed: true, ConsumedByIME: true},
+	&Input{WindowID: 2, Seq: 11, Kind: InputDrop, X: 5, Y: 6, Paths: []string{"/tmp/a b", "/tmp/c"}},
 	&Config{WindowID: 1, Width: 640, Height: 480, PixelWidth: 1280, PixelHeight: 960, Scale: 2, X: 40, Y: 80, Focused: true, Visible: true, State: 2, ColorMode: 2, MonitorID: "mon-1", MonitorWidth: 1512, MonitorHeight: 982, RefreshRate: 120},
 	&Input{WindowID: 1, Seq: 7, Kind: InputScroll, X: 1.5, Y: -2, Line: 40, Button: 2, Key: 34, Pressed: true, Repeat: true, Entered: true, Precise: true, Mods: ModShift | ModMeta, Phase: 3, Text: "가"},
 	&Close{WindowID: 2},
@@ -168,6 +170,25 @@ func TestDecodeRejects(t *testing.T) {
 	}
 	if _, err := Decode(Encode(&SetTray{Key: 1, Menu: []MenuItem{deep}})[4:]); err == nil {
 		t.Error("overly deep tray menu decoded")
+	}
+}
+
+func TestVersion7CompatibilityRoundTrip(t *testing.T) {
+	v7Msgs := []Message{
+		&TextInput{WindowID: 1, Enabled: true, X: 10, Y: 20.5, Width: 1, Height: 18, Before: "안녕", After: "하세요"},
+		&Input{WindowID: 1, Seq: 8, Kind: InputComposition, Text: "한", Start: 0, End: 3},
+		&Input{WindowID: 1, Seq: 9, Kind: InputText, Text: "한", HasReplacement: true, Start: 0, End: 3, Passthrough: true},
+		&Input{WindowID: 1, Seq: 10, Kind: InputKey, Key: 65, Pressed: true},
+	}
+	for _, m := range v7Msgs {
+		b := EncodeVersion(m, MinVersion)
+		got, err := DecodeVersion(b[4:], MinVersion)
+		if err != nil {
+			t.Fatalf("v7 %T: %v", m, err)
+		}
+		if !reflect.DeepEqual(got, m) {
+			t.Errorf("v7 %T: got %+v, want %+v", m, got, m)
+		}
 	}
 }
 

@@ -116,6 +116,18 @@ func runApp() error {
 				w.SetTextInputEnabled(true)
 				w.SetTextInputRect(10, 20.5, 1, 18)
 				w.SetTextInputContext("ab", "cd")
+			case ev.Key == ggwd.KeyO:
+				w.SetTextInputOrdered(true)
+				w.SetTextInputEnabled(true)
+				w.SetTextInputContextAt("init", "ctx", 0)
+			case ev.Key == ggwd.KeyX:
+				// Reset with stale seq 1 (ignored if imeUserSeq > 1), then up-to-date seq 5.
+				w.ResetTextInput(1)
+				w.ResetTextInput(5)
+				w.SetTextInputContextAt("stale", "drop", 1)
+				w.SetTextInputContextAt("fresh", "tail", 5)
+			case ev.Key == ggwd.KeyC:
+				w.SetTitle(fmt.Sprintf("key consumed=%t", ev.ConsumedByIME))
 			case ev.Key == ggwd.KeyV:
 				// A paste of the viewer's clipboard, copied back with a mark.
 				text, err := ggwd.ClipboardText()
@@ -196,9 +208,13 @@ func runApp() error {
 		case ggwd.ReopenEvent:
 			w.SetTitle("got reopen")
 		case ggwd.CompositionEvent:
-			w.SetTitle(fmt.Sprintf("composition %s %d %d %t", ev.Text, ev.Start, ev.End, ev.Done))
+			w.SetTitle(fmt.Sprintf("composition %s %d %d %t seq=%d", ev.Text, ev.Start, ev.End, ev.Done, ev.Seq))
 		case ggwd.TextEvent:
-			w.SetTitle(fmt.Sprintf("text %s %v %t", ev.Text, *ev.Replacement, ev.Passthrough))
+			var r ggwd.TextRange
+			if ev.Replacement != nil {
+				r = *ev.Replacement
+			}
+			w.SetTitle(fmt.Sprintf("text %s %v %t seq=%d", ev.Text, r, ev.Passthrough, ev.Seq))
 		case ggwd.DropEvent:
 			entries, err := fs.ReadDir(ev.Files, ".")
 			if err != nil {
@@ -278,6 +294,9 @@ func welcomeMode(t *testing.T, version uint16, mode string) *fakeViewer {
 		t.Fatalf("the app did not connect: %v\n%s", err, out)
 	}
 	v := &fakeViewer{t: t, conn: remote.NewConn(c), msgs: make(chan remote.Message, 64), errs: make(chan error, 1), app: app, out: out}
+	if version != 0 {
+		v.conn.SetVersion(version)
+	}
 	t.Cleanup(func() { v.conn.Close() })
 	info, err := ggfxremote.Info{A8: true, MaxImageSize: 4096}.MarshalBinary()
 	if err != nil {
@@ -512,10 +531,10 @@ func TestTextInputAndDrops(t *testing.T) {
 		return ok && r.Request == remote.RequestStartDrag
 	})
 
-	input(ggwd.CompositionEvent{Text: "한", Start: 0, End: 3})
-	v.awaitTitle("composition 한 0 3 false")
-	input(ggwd.TextEvent{Text: "한", Replacement: &ggwd.TextRange{Start: 1, End: 2}, Passthrough: true})
-	v.awaitTitle("text 한 {1 2} true")
+	input(ggwd.CompositionEvent{Text: "한", Start: 0, End: 3, Seq: 4})
+	v.awaitTitle("composition 한 0 3 false seq=4")
+	input(ggwd.TextEvent{Text: "한", Replacement: &ggwd.TextRange{Start: 1, End: 2}, Passthrough: true, Seq: 5})
+	v.awaitTitle("text 한 {1 2} true seq=5")
 
 	dir := t.TempDir()
 	var paths []string
@@ -576,6 +595,92 @@ func TestViewerGone(t *testing.T) {
 	if err == nil || !strings.Contains(v.out.String(), remote.ErrViewerGone.Error()) {
 		t.Errorf("the app ended with %v:\n%s", err, v.out)
 	}
+}
+
+// TestOrderedIMEAndReset checks v8 Ordered, ConsumedByIME, IMESeq, ResetTextInput, and
+// SetTextInputContextAt routing across app and viewer.
+func TestOrderedIMEAndReset(t *testing.T) {
+	v := welcome(t, remote.Version)
+	v.open()
+	v.batch()
+
+	var seq uint64
+	input := func(ev ggwd.Event) {
+		in, ok := viewer.Input(ev)
+		if !ok {
+			t.Fatalf("%T is not input", ev)
+		}
+		seq++
+		in.WindowID = 1
+		in.Seq = seq
+		v.send(&in)
+	}
+
+	input(ggwd.KeyEvent{Key: ggwd.KeyO, Pressed: true})
+	v.await("ordered TextInput", func(m remote.Message) bool {
+		ti, ok := m.(*remote.TextInput)
+		return ok && ti.Enabled && ti.Ordered && ti.Before == "init" && ti.After == "ctx" && ti.HasContextSeq && ti.ContextSeq == 0
+	})
+
+	// ConsumedByIME and Seq propagate cleanly.
+	input(ggwd.TextEvent{Text: "가", Seq: 5})
+	v.awaitTitle("text 가 {0 0} false seq=5")
+	input(ggwd.KeyEvent{Key: ggwd.KeyC, Pressed: true, ConsumedByIME: true})
+	v.awaitTitle("key consumed=true")
+
+	// KeyX calls ResetTextInput(1) (stale, ignored) then ResetTextInput(5),
+	// and SetTextInputContextAt("stale", ..., 1) (ignored) then SetTextInputContextAt("fresh", "tail", 5).
+	input(ggwd.KeyEvent{Key: ggwd.KeyX, Pressed: true})
+	ti := v.await("ResetCounter TextInput", func(m remote.Message) bool {
+		t, ok := m.(*remote.TextInput)
+		return ok && t.ResetCounter == 1 && t.ResetUpToSeq == 5
+	}).(*remote.TextInput)
+	_ = ti
+	v.await("ContextAt after reset", func(m remote.Message) bool {
+		t, ok := m.(*remote.TextInput)
+		return ok && t.Before == "fresh" && t.After == "tail" && t.HasContextSeq && t.ContextSeq == 5
+	})
+}
+
+// TestOlderViewerV7NegotiationAndResetFallback checks negotiating down to v7 with an older viewer
+// and automatic Enabled false -> true fallback for ResetTextInput.
+func TestOlderViewerV7NegotiationAndResetFallback(t *testing.T) {
+	v := welcome(t, remote.MinVersion)
+	if h := expect[*remote.Hello](v); h.Version != remote.MinVersion || h.PID != v.app.Process.Pid {
+		t.Fatalf("negotiated Hello = %+v, want Version=%d", h, remote.MinVersion)
+	}
+	v.send(&remote.Monitors{Monitors: []remote.Monitor{{ID: "mon-1", Name: "Primary", Width: 1000, Height: 800, WorkWidth: 1000, WorkHeight: 800, Scale: 2, RefreshRate: 60}}})
+	v.send(&remote.SystemColorMode{})
+	expect[*remote.OpenWindow](v)
+	v.send(&remote.Config{WindowID: 1, Width: 120, Height: 80, PixelWidth: 240, PixelHeight: 160, Scale: 2, Focused: true, Visible: true, MonitorID: "mon-1", MonitorWidth: 1000, MonitorHeight: 800, RefreshRate: 60})
+	v.batch()
+
+	var seq uint64
+	sendKey := func(k ggwd.Key) {
+		seq++
+		in, _ := viewer.Input(ggwd.KeyEvent{Key: k, Pressed: true})
+		in.WindowID = 1
+		in.Seq = seq
+		v.send(&in)
+	}
+
+	// Enable text input via KeyO (SetTextInputOrdered is ignored on v7; SetTextInputContextAt falls back).
+	sendKey(ggwd.KeyO)
+	v.await("v7 TextInput enabled", func(m remote.Message) bool {
+		ti, ok := m.(*remote.TextInput)
+		return ok && ti.Enabled && !ti.Ordered && ti.Before == "init" && ti.After == "ctx"
+	})
+
+	// KeyX triggers ResetTextInput, which on v7 toggles Enabled false -> true.
+	sendKey(ggwd.KeyX)
+	v.await("v7 reset Enabled=false", func(m remote.Message) bool {
+		ti, ok := m.(*remote.TextInput)
+		return ok && !ti.Enabled
+	})
+	v.await("v7 reset Enabled=true", func(m remote.Message) bool {
+		ti, ok := m.(*remote.TextInput)
+		return ok && ti.Enabled
+	})
 }
 
 // TestVersionMismatch welcomes an app with another protocol version, which it refuses.

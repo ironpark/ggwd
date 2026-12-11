@@ -49,11 +49,13 @@ type remoteWindow struct {
 	minimizedSent bool
 
 	// mu guards mutable window options and cursor/text-input state mirrored to the viewer.
-	mu        sync.Mutex
-	cursor    CursorShape
-	mode      CursorMode
-	options   remote.OpenWindow
-	textInput remote.TextInput
+	mu           sync.Mutex
+	cursor       CursorShape
+	mode         CursorMode
+	options      remote.OpenWindow
+	textInput    remote.TextInput
+	contextDirty bool
+	imeUserSeq   atomic.Uint64
 }
 
 var _ AppWindow = (*remoteWindow)(nil)
@@ -263,20 +265,106 @@ func (w *remoteWindow) setTextInput(f func(t *remote.TextInput)) {
 	_ = w.r.send(&t)
 }
 
+func (w *remoteWindow) noteRemoteInput(in *remote.Input) {
+	if in.Kind == remote.InputText && (in.Text != "" || in.HasReplacement) {
+		w.mu.Lock()
+		w.contextDirty = true
+		w.mu.Unlock()
+	}
+	if in.IMESeq == 0 {
+		return
+	}
+	if in.Kind == remote.InputText || (in.Kind == remote.InputComposition && !in.Done) {
+		for {
+			cur := w.imeUserSeq.Load()
+			if in.IMESeq <= cur || w.imeUserSeq.CompareAndSwap(cur, in.IMESeq) {
+				return
+			}
+		}
+	}
+}
+
 func (w *remoteWindow) SetTextInputEnabled(enabled bool) {
 	w.setTextInput(func(t *remote.TextInput) { t.Enabled = enabled })
 }
 
-func (w *remoteWindow) SetTextInputOrdered(bool) {}
-
-func (w *remoteWindow) ResetTextInput(uint64) {}
-
-func (w *remoteWindow) SetTextInputContext(before, after string) {
-	w.setTextInput(func(t *remote.TextInput) { t.Before, t.After = before, after })
+func (w *remoteWindow) SetTextInputOrdered(ordered bool) {
+	if w.r.protoVersion < remote.Version {
+		return
+	}
+	w.setTextInput(func(t *remote.TextInput) { t.Ordered = ordered })
 }
 
-func (w *remoteWindow) SetTextInputContextAt(before, after string, _ uint64) {
-	w.SetTextInputContext(before, after)
+func (w *remoteWindow) ResetTextInput(upToSeq uint64) {
+	if upToSeq != 0 && w.imeUserSeq.Load() > upToSeq {
+		return
+	}
+	if w.r.protoVersion < remote.Version {
+		// Older v7 viewers have no explicit ResetCounter; toggle Enabled false -> true.
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.closed.Load() || !w.textInput.Enabled {
+			return
+		}
+		off := w.textInput
+		off.WindowID = w.id
+		off.Enabled = false
+		_ = w.r.send(&off)
+		on := w.textInput
+		on.WindowID = w.id
+		on.Enabled = true
+		_ = w.r.send(&on)
+		return
+	}
+	w.setTextInput(func(t *remote.TextInput) {
+		t.ResetCounter++
+		t.ResetUpToSeq = upToSeq
+	})
+}
+
+func (w *remoteWindow) SetTextInputContext(before, after string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed.Load() {
+		return
+	}
+	if !w.contextDirty && w.textInput.Before == before && w.textInput.After == after && !w.textInput.HasContextSeq {
+		return
+	}
+	t := w.textInput
+	t.WindowID = w.id
+	t.Before, t.After = before, after
+	t.HasContextSeq = false
+	t.ContextSeq = 0
+	w.textInput = t
+	w.contextDirty = false
+	_ = w.r.send(&t)
+}
+
+func (w *remoteWindow) SetTextInputContextAt(before, after string, seq uint64) {
+	if w.r.protoVersion < remote.Version {
+		w.SetTextInputContext(before, after)
+		return
+	}
+	if seq < w.imeUserSeq.Load() {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed.Load() {
+		return
+	}
+	if !w.contextDirty && w.textInput.Before == before && w.textInput.After == after {
+		return
+	}
+	t := w.textInput
+	t.WindowID = w.id
+	t.Before, t.After = before, after
+	t.HasContextSeq = true
+	t.ContextSeq = seq
+	w.textInput = t
+	w.contextDirty = false
+	_ = w.r.send(&t)
 }
 
 func (w *remoteWindow) SetTextInputRect(x, y, width, height float64) {

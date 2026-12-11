@@ -21,18 +21,26 @@ var (
 
 func (w *Window) platformAccessibilityView() uintptr { return 0 }
 
+func (w *Window) cancelWin32Composition() {
+	hwnd := uintptr(w.platform.handle)
+	if hwnd == 0 {
+		return
+	}
+	w.native.discardingIME = true
+	defer func() { w.native.discardingIME = false }()
+	if ctx, _, _ := immGetContext.Call(hwnd); ctx != 0 {
+		immNotify.Call(ctx, 0x15, 4, 0) // NI_COMPOSITIONSTR, CPS_CANCEL
+		immReleaseContext.Call(hwnd, ctx)
+	}
+}
+
 func (w *Window) platformSetTextInputEnabled(enabled bool) {
 	hwnd := uintptr(w.platform.handle)
 	if enabled {
 		immAssociateContext.Call(hwnd, 0, 0x10) // IACE_DEFAULT
 		w.platformSetTextInputRect()
 	} else {
-		w.native.discardingIME = true
-		defer func() { w.native.discardingIME = false }()
-		if ctx, _, _ := immGetContext.Call(hwnd); ctx != 0 {
-			immNotify.Call(ctx, 0x15, 4, 0) // NI_COMPOSITIONSTR, CPS_CANCEL
-			immReleaseContext.Call(hwnd, ctx)
-		}
+		w.cancelWin32Composition()
 		immAssociateContext.Call(hwnd, 0, 0)
 		if w.native.composing {
 			w.inputComposition("", 0, 0, true)
@@ -154,7 +162,12 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 
 func (w *Window) platformMouseDownEvent() uintptr { return 0 }
 
-func (w *Window) platformResetTextInput() {}
+func (w *Window) platformResetTextInput() {
+	w.cancelWin32Composition()
+	if w.native.composing {
+		w.inputComposition("", 0, 0, true)
+	}
+}
 
 func (w *Window) platformCancelMousePress() {
 	_ = _ReleaseCapture()

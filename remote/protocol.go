@@ -25,7 +25,12 @@ import (
 )
 
 // Version is the version of the protocol the package doc describes.
-const Version = 7
+const Version = 8
+
+// MinVersion is the oldest protocol version this package can negotiate with a peer.
+const MinVersion = 7
+
+const versionOrderedIME = 8
 
 // EnvSocket is the environment variable that names the viewer's socket. An app built with the
 // ggwd_remote tag runs remotely when it is set.
@@ -241,13 +246,18 @@ type SystemColorMode struct {
 
 // TextInput is the app's text input state for WindowID, sent whenever it changes: whether the
 // window takes text through the platform's input methods, the caret's rectangle in
-// device-independent pixels, where a candidate window goes, and the text around the caret, which
-// an input method may read.
+// device-independent pixels, where a candidate window goes, the text around the caret, and
+// ordered IME / generation-safe reset state.
 type TextInput struct {
 	WindowID            uint32
 	Enabled             bool
 	X, Y, Width, Height float64
 	Before, After       string
+	Ordered             bool
+	ResetCounter        uint64
+	ResetUpToSeq        uint64
+	HasContextSeq       bool
+	ContextSeq          uint64
 }
 
 // WindowRequest asks the viewer to perform an action on WindowID. Request is one of the Request
@@ -359,6 +369,11 @@ type Input struct {
 	Passthrough        bool
 	// Paths are the files of a drag or a drop, absolute paths on the machine both sides run on.
 	Paths []string
+	// ConsumedByIME reports whether a key press was consumed by the viewer's native IME when
+	// ordered text input is enabled.
+	ConsumedByIME bool
+	// IMESeq is the monotonically increasing main-thread IME event sequence number from the viewer.
+	IMESeq uint64
 }
 
 // Close asks the app to close WindowID, as the window's close button does.
@@ -741,6 +756,13 @@ func (m *TextInput) encode(w *writer) {
 	w.f64(m.Height)
 	w.str(m.Before)
 	w.str(m.After)
+	if w.protoVersion() >= versionOrderedIME {
+		w.bool(m.Ordered)
+		w.u64(m.ResetCounter)
+		w.u64(m.ResetUpToSeq)
+		w.bool(m.HasContextSeq)
+		w.u64(m.ContextSeq)
+	}
 }
 
 func (m *TextInput) decode(r *reader) {
@@ -748,6 +770,13 @@ func (m *TextInput) decode(r *reader) {
 	m.Enabled = r.bool()
 	m.X, m.Y, m.Width, m.Height = r.f64(), r.f64(), r.f64(), r.f64()
 	m.Before, m.After = r.str(), r.str()
+	if r.protoVersion() >= versionOrderedIME {
+		m.Ordered = r.bool()
+		m.ResetCounter = r.u64()
+		m.ResetUpToSeq = r.u64()
+		m.HasContextSeq = r.bool()
+		m.ContextSeq = r.u64()
+	}
 }
 
 func (m *Welcome) encode(w *writer) { w.u16(m.Version); w.bytes(m.Driver) }
@@ -932,6 +961,10 @@ func (m *Input) encode(w *writer) {
 	for _, p := range m.Paths {
 		w.str(p)
 	}
+	if w.protoVersion() >= versionOrderedIME {
+		w.bool(m.ConsumedByIME)
+		w.u64(m.IMESeq)
+	}
 }
 
 func (m *Input) decode(r *reader) {
@@ -952,6 +985,10 @@ func (m *Input) decode(r *reader) {
 		for i := range m.Paths {
 			m.Paths[i] = r.str()
 		}
+	}
+	if r.protoVersion() >= versionOrderedIME {
+		m.ConsumedByIME = r.bool()
+		m.IMESeq = r.u64()
 	}
 }
 
@@ -1024,17 +1061,31 @@ func (m *Idle) decode(r *reader) { m.InputSeq = r.u64() }
 func (m *Closed) encode(w *writer) { w.u32(m.WindowID) }
 func (m *Closed) decode(r *reader) { m.WindowID = r.u32() }
 
-// Encode returns m's frame.
+// Encode returns m's frame using the current protocol [Version].
 func Encode(m Message) []byte {
-	w := &writer{b: make([]byte, 5, 64)}
+	return EncodeVersion(m, Version)
+}
+
+// EncodeVersion returns m's frame encoded for protocol version v (0 uses [Version]).
+func EncodeVersion(m Message, v uint16) []byte {
+	if v == 0 {
+		v = Version
+	}
+	w := &writer{b: make([]byte, 5, 64), version: v}
 	w.b[4] = m.typ()
 	m.encode(w)
 	binary.LittleEndian.PutUint32(w.b, uint32(len(w.b)-4))
 	return w.b
 }
 
-// Decode decodes the message of a frame without its length: its type byte and its payload.
+// Decode decodes the message of a frame without its length: its type byte and its payload,
+// using the current protocol [Version].
 func Decode(frame []byte) (Message, error) {
+	return DecodeVersion(frame, Version)
+}
+
+// DecodeVersion decodes the message of a frame for protocol version v (0 uses [Version]).
+func DecodeVersion(frame []byte, v uint16) (Message, error) {
 	if len(frame) == 0 {
 		return nil, errors.New("remote: an empty frame")
 	}
@@ -1042,7 +1093,10 @@ func Decode(frame []byte) (Message, error) {
 	if m == nil {
 		return nil, fmt.Errorf("remote: unknown message type %d", frame[0])
 	}
-	r := &reader{b: frame[1:]}
+	if v == 0 {
+		v = Version
+	}
+	r := &reader{b: frame[1:], version: v}
 	m.decode(r)
 	if r.err != nil {
 		return nil, fmt.Errorf("remote: a message of type %d: %w", frame[0], r.err)
@@ -1053,7 +1107,17 @@ func Decode(frame []byte) (Message, error) {
 	return m, nil
 }
 
-type writer struct{ b []byte }
+type writer struct {
+	b       []byte
+	version uint16
+}
+
+func (w *writer) protoVersion() uint16 {
+	if w.version == 0 {
+		return Version
+	}
+	return w.version
+}
 
 func (w *writer) u8(v uint8)   { w.b = append(w.b, v) }
 func (w *writer) u16(v uint16) { w.b = binary.LittleEndian.AppendUint16(w.b, v) }
@@ -1083,9 +1147,17 @@ var errShort = errors.New("cut short")
 
 // reader reads a payload. A read past the end sets err and returns zeros.
 type reader struct {
-	b   []byte
-	p   int
-	err error
+	b       []byte
+	p       int
+	err     error
+	version uint16
+}
+
+func (r *reader) protoVersion() uint16 {
+	if r.version == 0 {
+		return Version
+	}
+	return r.version
 }
 
 func (r *reader) take(n int) []byte {

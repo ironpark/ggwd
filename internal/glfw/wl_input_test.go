@@ -481,3 +481,82 @@ func TestWLEnsureKeyTablesSurvivesReinit(t *testing.T) {
 		t.Fatalf("post-reinit scancode(KeyA) = %d, want 30", got)
 	}
 }
+
+func TestWLOrderedConsumedByIMEAndResetTextInput(t *testing.T) {
+	origActive := activePlatform
+	activePlatform = PlatformWayland
+	defer func() { activePlatform = origActive }()
+
+	seat := &_glfw.platformWindow.wl.seat
+	origSeat := *seat
+	defer func() { *seat = origSeat }()
+
+	w := &Window{native: newNativeWindowState()}
+	w.native.textEnabled = true
+	seat.keyboardFocus = w
+
+	type keyLog struct {
+		key      Key
+		action   Action
+		mods     ModifierKey
+		consumed bool
+	}
+	var keys []keyLog
+	var doneCount int
+	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, mods ModifierKey, consumed bool) {
+		keys = append(keys, keyLog{key, action, mods, consumed})
+	}
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, _ uint64) {
+		if done && text == "" {
+			doneCount++
+		}
+	})
+
+	// 1. ordered=false while composing: ConsumedByIME stays false.
+	w.SetTextInputOrdered(false)
+	w.native.composing = true
+	seat.xkbMods = 0
+	wlHandleKeyboardEvent(0, wlKeyboardEventKey, []wlArg{
+		wlArgUint(1), wlArgUint(0), wlArgUint(30), wlArgUint(wlKeyboardKeyStatePressed),
+	})
+	if len(keys) != 1 || keys[0].consumed {
+		t.Fatalf("ordered=false composing key = %+v, want consumed=false", keys)
+	}
+
+	// 2. ordered=true while zwp_text_input_v3 composing: non-Ctrl/Super -> ConsumedByIME=true;
+	// Ctrl/Super shortcut -> ConsumedByIME=false.
+	keys = nil
+	w.SetTextInputOrdered(true)
+	seat.xkbMods = 0
+	wlHandleKeyboardEvent(0, wlKeyboardEventKey, []wlArg{
+		wlArgUint(2), wlArgUint(0), wlArgUint(28), wlArgUint(wlKeyboardKeyStatePressed), // Enter
+	})
+	seat.xkbMods = ModControl
+	wlHandleKeyboardEvent(0, wlKeyboardEventKey, []wlArg{
+		wlArgUint(3), wlArgUint(0), wlArgUint(30), wlArgUint(wlKeyboardKeyStatePressed), // Ctrl+A
+	})
+	if len(keys) != 2 || !keys[0].consumed || keys[1].consumed {
+		t.Fatalf("ordered=true composing keys = %+v, want [true, false]", keys)
+	}
+
+	// 3. ResetTextInput(upToSeq) stale guard + Wayland clear composition + SetTextInputContextAt.
+	seat.ime = wlIMEState{focusedWindow: w, active: true, enabled: true, serial: 5}
+	w.inputComposition("ㅎ", 3, 3, false) // seq=1, imeUserSeq=1
+	w.inputComposition("하", 3, 3, false) // seq=2, imeUserSeq=2
+	w.SetTextInputContextAt("stale", "", 1)
+	if w.native.before != "" {
+		t.Fatalf("stale SetTextInputContextAt overwrote before=%q", w.native.before)
+	}
+	w.ResetTextInput(1)
+	if !w.native.composing || doneCount != 0 {
+		t.Fatalf("stale ResetTextInput(1) cleared composing=%v doneCount=%d", w.native.composing, doneCount)
+	}
+	w.ResetTextInput(2)
+	if w.native.composing || doneCount != 1 || w.native.imeUserSeq != 2 {
+		t.Fatalf("ResetTextInput(2): composing=%v doneCount=%d imeUserSeq=%d", w.native.composing, doneCount, w.native.imeUserSeq)
+	}
+	w.SetTextInputContextAt("new", "after", 2)
+	if w.native.before != "new" || w.native.after != "after" {
+		t.Fatalf("context after reset = (%q, %q)", w.native.before, w.native.after)
+	}
+}

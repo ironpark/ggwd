@@ -245,3 +245,79 @@ func TestWin32QuitAndEndSessionEmitQuitBeforeClose(t *testing.T) {
 		t.Fatalf("after reset WM_ENDSESSION(true) events = %v, want [quit close:1 close:2]", events)
 	}
 }
+
+func TestWin32CharMessageConsumedAndResetGuards(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  uint32
+		wp   uintptr
+		want bool
+	}{
+		{"wm_char_ascii", _WM_CHAR, 'a', true},
+		{"wm_char_space", _WM_CHAR, ' ', true},
+		{"wm_char_hangul", _WM_CHAR, 0xD55C, true},
+		{"wm_char_surrogate", _WM_CHAR, 0xD83D, true},
+		{"wm_deadchar", _WM_DEADCHAR, '^', true},
+		{"wm_char_enter", _WM_CHAR, '\r', false},
+		{"wm_char_tab", _WM_CHAR, '\t', false},
+		{"wm_char_backspace", _WM_CHAR, '\b', false},
+		{"wm_char_escape", _WM_CHAR, 0x1B, false},
+		{"wm_char_del", _WM_CHAR, 0x7F, false},
+		{"wm_syschar", _WM_SYSCHAR, 'a', false},
+		{"wm_keydown", _WM_KEYDOWN, 'A', false},
+	}
+	for _, tc := range cases {
+		if got := isWin32CharMessageConsumed(tc.msg, tc.wp); got != tc.want {
+			t.Errorf("%s: isWin32CharMessageConsumed(%#x, %#x) = %v, want %v", tc.name, tc.msg, tc.wp, got, tc.want)
+		}
+	}
+
+	w := &Window{native: newNativeWindowState()}
+	w.SetTextInputOrdered(true)
+	var comps []uint64
+	var doneCount int
+	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, seq uint64) {
+		comps = append(comps, seq)
+		if done && text == "" {
+			doneCount++
+		}
+	})
+
+	// discardingIME suppresses re-entrant WM_IME_* messages during CPS_CANCEL.
+	w.native.discardingIME = true
+	for _, msg := range []uint32{0x010d, 0x010e, 0x010f, 0x0286} {
+		if _, handled := w.handleNativeMessage(msg, 0, 0); !handled {
+			t.Fatalf("discardingIME failed to suppress %#x", msg)
+		}
+	}
+	w.native.discardingIME = false
+
+	w.inputComposition("ㅎ", 3, 3, false)
+	w.inputComposition("하", 3, 3, false)
+	if w.native.imeUserSeq != 2 {
+		t.Fatalf("imeUserSeq = %d, want 2", w.native.imeUserSeq)
+	}
+
+	// Stale SetTextInputContextAt and ResetTextInput are ignored.
+	w.SetTextInputContextAt("stale", "", 1)
+	if w.native.before != "" {
+		t.Fatalf("stale SetTextInputContextAt applied: %q", w.native.before)
+	}
+	w.ResetTextInput(1)
+	if !w.native.composing || doneCount != 0 {
+		t.Fatalf("stale ResetTextInput(1) cleared composing=%v doneCount=%d", w.native.composing, doneCount)
+	}
+
+	// Up-to-date ResetTextInput(2) emits Done without advancing imeUserSeq.
+	w.ResetTextInput(2)
+	if w.native.composing || doneCount != 1 {
+		t.Fatalf("ResetTextInput(2): composing=%v doneCount=%d", w.native.composing, doneCount)
+	}
+	if w.native.imeUserSeq != 2 {
+		t.Fatalf("imeUserSeq after reset = %d, want 2", w.native.imeUserSeq)
+	}
+	w.SetTextInputContextAt("ok", "end", 2)
+	if w.native.before != "ok" || w.native.after != "end" {
+		t.Fatalf("context after reset = (%q, %q)", w.native.before, w.native.after)
+	}
+}

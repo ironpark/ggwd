@@ -557,7 +557,16 @@ func (w *Window) platformSetTextInputContext() {
 	w.x11SetTextInputContext()
 }
 
-func (w *Window) platformResetTextInput() {}
+func (w *Window) platformResetTextInput() {
+	if activePlatform == PlatformWayland {
+		wlResetInputContext(w)
+		return
+	}
+	_ = w.ResetInputContext()
+	if w.native.composing {
+		w.inputComposition("", 0, 0, true)
+	}
+}
 
 func (w *Window) platformCancelMousePress() {
 	if activePlatform == PlatformWayland {

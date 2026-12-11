@@ -361,13 +361,15 @@ func (w *Window) SetTextInputEnabled(enabled bool) { w.ui.SetTextInputEnabled(en
 
 // SetTextInputOrdered enables chronological IME event ordering on supported backends:
 // native CompositionEvent and TextEvent callbacks are delivered ahead of the triggering
-// KeyEvent(Press), and KeyEvent.ConsumedByIME is populated. The default is false for
-// backwards compatibility.
+// KeyEvent(Press), and KeyEvent.ConsumedByIME is populated. On Remote v8+ viewers the setting
+// is forwarded to the host window; in the browser and older v7 viewers it has no effect. The
+// default is false for backwards compatibility.
 func (w *Window) SetTextInputOrdered(ordered bool) { w.ui.SetTextInputOrdered(ordered) }
 
 // ResetTextInput cancels any active native IME composition on the platform main thread.
 // When upToSeq is non-zero and the main thread has already generated a newer IME event
-// (Seq > upToSeq), the reset is skipped so newly started input is preserved.
+// (Seq > upToSeq), the reset is skipped so newly started input is preserved. In the browser
+// it is a no-op; on older v7 remote viewers it falls back to toggling text input off and on.
 func (w *Window) ResetTextInput(upToSeq uint64) { w.ui.ResetTextInput(upToSeq) }
 
 // SetTextInputRect positions the IME candidate panel at the caret rectangle in
