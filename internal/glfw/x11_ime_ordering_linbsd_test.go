@@ -629,145 +629,113 @@ func TestCallXIMSyncWithoutMark(t *testing.T) {
 	}
 }
 
+// TestX11OrderedConsumedByIMEAndResetTextInput checks that ordered text input
+// delivers the text Xutf8LookupString commits ahead of the KeyEvent that
+// produced it, marked ConsumedByIME, while ordered=false keeps v0.5.1's order,
+// and that ResetTextInput honors its sequence guard and reuses
+// ResetInputContext's discarded-text suppression.
 func TestX11OrderedConsumedByIMEAndResetTextInput(t *testing.T) {
 	f, w := newFakeXlib(t, true)
 	stub(t, &activePlatform, PlatformX11)
-	const keycodeA uint32 = 38
 	const keycodeEnter uint32 = 36
-	_glfw.platformWindow.keycodes[keycodeA] = KeyA
 	_glfw.platformWindow.keycodes[keycodeEnter] = KeyEnter
 
 	var log []string
 	var lastTextSeq uint64
 	w.callbacks.key = func(_ *Window, key Key, _ int, action Action, mods ModifierKey, consumed bool) {
 		if action == Press {
-			log = append(log, fmt.Sprintf("key:%v:%v:%v", key, mods, consumed))
+			log = append(log, fmt.Sprintf("key:%d:%d:%t", key, mods, consumed))
 		}
 	}
 	w.SetCompositionCallback(func(text string, _, _, _, _ int, _ bool, done bool, seq uint64) {
-		log = append(log, fmt.Sprintf("comp:%q:%v:%d", text, done, seq))
+		log = append(log, fmt.Sprintf("comp:%q:%t:%d", text, done, seq))
 	})
 	w.SetTextCallback(func(text string, _, _ int, _, _ bool, seq uint64) {
 		lastTextSeq = seq
 		log = append(log, fmt.Sprintf("text:%q:%d", text, seq))
 	})
-
-	forwardKey := func(k _XKeyEvent) ximMessage {
+	// The input method declines every key press and forwards it back.
+	f.onKey = func(k _XKeyEvent) []ximMessage {
 		var ev _XEvent
 		*ev.xkey() = k
-		return forward(ev)
+		return []ximMessage{forward(ev)}
+	}
+	press := func(keycode uint32, state uint32, serial _Culong, time _Time) {
+		t.Helper()
+		ev := keyEvent(_KeyPress, keycode, serial, time)
+		ev.xkey().State = state
+		f.queue = append(f.queue, ev)
+		if err := x11PollEvents(); err != nil {
+			t.Fatal(err)
+		}
+		// Each press stands alone: a held key would come back as a repeat.
+		clear(w.keys[:])
 	}
 
-	// 1. ordered=false preserves KeyEvent(ConsumedByIME:false) before TextEvent.
-	w.SetTextInputOrdered(false)
-	f.onKey = func(k _XKeyEvent) []ximMessage {
-		f.commits = append(f.commits, "a")
-		return []ximMessage{forwardKey(k)}
-	}
-	f.queue = []_XEvent{keyEvent(_KeyPress, keycodeA, 1, 100)}
-	var ev _XEvent
-	f.nextEvent(testDisplay, &ev)
-	if err := processEvent(&ev); err != nil {
-		t.Fatal(err)
-	}
-	// Forwarded unfiltered copy arrives next.
-	f.nextEvent(testDisplay, &ev)
-	if err := processEvent(&ev); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(log, []string{"key:65:0:false", `text:"a":1`}) {
-		t.Fatalf("ordered=false log = %v", log)
+	// 1. ordered=false keeps KeyEvent(ConsumedByIME: false) before TextEvent.
+	press(keycodeB, 0, 1, 100)
+	if want := []string{fmt.Sprintf("key:%d:0:false", KeyB), `text:"b":1`}; !slices.Equal(log, want) {
+		t.Fatalf("ordered=false log = %v, want %v", log, want)
 	}
 
-	// 2. ordered=true: printable lookup emits TextEvent BEFORE KeyEvent(ConsumedByIME:true).
+	// 2. ordered=true: the printable lookup comes first, then KeyEvent(ConsumedByIME: true).
 	log = nil
 	w.SetTextInputOrdered(true)
-	f.onKey = func(k _XKeyEvent) []ximMessage {
-		f.commits = append(f.commits, "b")
-		return []ximMessage{forwardKey(k)}
-	}
-	f.queue = []_XEvent{keyEvent(_KeyPress, keycodeB, 2, 200)}
-	f.nextEvent(testDisplay, &ev)
-	_ = processEvent(&ev)
-	f.nextEvent(testDisplay, &ev)
-	_ = processEvent(&ev)
-	if !slices.Equal(log, []string{`text:"b":2`, "key:66:0:true"}) {
-		t.Fatalf("ordered=true printable log = %v", log)
+	press(keycodeB, 0, 2, 200)
+	if want := []string{`text:"b":2`, fmt.Sprintf("key:%d:0:true", KeyB)}; !slices.Equal(log, want) {
+		t.Fatalf("ordered=true printable log = %v, want %v", log, want)
 	}
 
-	// 3. ordered=true: Enter control char ("\r") and Ctrl+B / Alt+B get ConsumedByIME=false.
+	// 3. ordered=true: a key without printable text, and a Ctrl chord, are not consumed.
 	log = nil
-	f.onKey = func(k _XKeyEvent) []ximMessage {
-		f.commits = append(f.commits, "\r")
-		return []ximMessage{forwardKey(k)}
+	press(keycodeEnter, 0, 3, 300)
+	if want := []string{fmt.Sprintf("key:%d:0:false", KeyEnter)}; !slices.Equal(log, want) {
+		t.Fatalf("ordered=true Enter log = %v, want %v", log, want)
 	}
-	f.queue = []_XEvent{keyEvent(_KeyPress, keycodeEnter, 3, 300)}
-	f.nextEvent(testDisplay, &ev)
-	_ = processEvent(&ev)
-	f.nextEvent(testDisplay, &ev)
-	_ = processEvent(&ev)
-	if !slices.Equal(log, []string{"key:257:0:false"}) {
-		t.Fatalf("ordered=true Enter log = %v", log)
-	}
-
 	log = nil
-	f.onKey = func(k _XKeyEvent) []ximMessage {
-		f.commits = append(f.commits, "b")
-		return []ximMessage{forwardKey(k)}
-	}
-	ctrlEv := keyEvent(_KeyPress, keycodeB, 4, 400)
-	ctrlEv.xkey().State = _ControlMask
-	f.queue = []_XEvent{ctrlEv}
-	f.nextEvent(testDisplay, &ev)
-	_ = processEvent(&ev)
-	f.nextEvent(testDisplay, &ev)
-	_ = processEvent(&ev)
-	if !slices.Equal(log, []string{fmt.Sprintf("key:66:%d:false", ModControl)}) {
-		t.Fatalf("ordered=true Ctrl+B log = %v", log)
+	press(keycodeB, _ControlMask, 4, 400)
+	if want := []string{fmt.Sprintf("key:%d:%d:false", KeyB, ModControl)}; !slices.Equal(log, want) {
+		t.Fatalf("ordered=true Ctrl+B log = %v, want %v", log, want)
 	}
 
-	// 4. ResetTextInput(upToSeq) stale guard + xmbResetIC + discardedText + Done emission.
+	// 4. ResetTextInput(upToSeq) stale guard, xmbResetIC, discardedText and Done emission.
 	log = nil
 	w.platform.preeditText = []rune("한")
-	w.inputPreedit() // seq=3, imeUserSeq=3
+	w.inputPreedit()
 	seqPreedit := w.native.imeUserSeq
 	if seqPreedit <= lastTextSeq {
-		t.Fatalf("expected imeUserSeq (%d) > lastTextSeq (%d)", seqPreedit, lastTextSeq)
+		t.Fatalf("imeUserSeq %d not past the last text's %d", seqPreedit, lastTextSeq)
 	}
-
-	// Stale SetTextInputContextAt and ResetTextInput must be ignored.
 	w.SetTextInputContextAt("stale", "", lastTextSeq)
-	if w.native.before != "ab" {
-		t.Fatalf("stale SetTextInputContextAt overwrote before=%q", w.native.before)
+	if w.native.before != "bb" {
+		t.Fatalf("stale SetTextInputContextAt overwrote before = %q", w.native.before)
 	}
-	w.ResetTextInput(lastTextSeq)
-	if !w.native.composing {
-		t.Fatal("stale ResetTextInput cleared composing")
-	}
-
-	// Up-to-date ResetTextInput resets XIM, records discardedText, emits Done without advancing imeUserSeq.
-	log = nil
 	resetCalls := 0
 	stub(t, &xmbResetIC, func(uintptr) uintptr {
 		resetCalls++
 		f.request()
 		return 0
 	})
+	w.ResetTextInput(lastTextSeq)
+	if resetCalls != 0 || !w.native.composing {
+		t.Fatalf("stale ResetTextInput ran: resetCalls=%d composing=%t", resetCalls, w.native.composing)
+	}
+
+	log = nil
 	w.ResetTextInput(seqPreedit)
 	if resetCalls != 1 || w.native.composing || w.platform.discardedText != "한" {
-		t.Fatalf("ResetTextInput state: resetCalls=%d composing=%v discarded=%q", resetCalls, w.native.composing, w.platform.discardedText)
+		t.Fatalf("ResetTextInput: resetCalls=%d composing=%t discarded=%q", resetCalls, w.native.composing, w.platform.discardedText)
 	}
 	if w.native.imeUserSeq != seqPreedit {
-		t.Fatalf("imeUserSeq changed on reset: %d != %d", w.native.imeUserSeq, seqPreedit)
+		t.Fatalf("ResetTextInput advanced imeUserSeq to %d from %d", w.native.imeUserSeq, seqPreedit)
 	}
-	if len(log) != 1 || log[0] != `comp:"":true:4` {
-		t.Fatalf("ResetTextInput log = %v, want [comp:\"\":true:4]", log)
+	if want := []string{fmt.Sprintf(`comp:"":true:%d`, seqPreedit+1)}; !slices.Equal(log, want) {
+		t.Fatalf("ResetTextInput log = %v, want %v", log, want)
 	}
-	// Late discarded commit from XIM is suppressed.
+	// The input method's late commit of the discarded composition is nobody's input.
 	if w.emitXIMText("한", 0, true) {
-		t.Fatal("discarded text was not suppressed")
+		t.Fatal("the discarded composition was delivered")
 	}
-	// Paired SetTextInputContextAt at seqPreedit succeeds.
 	w.SetTextInputContextAt("clean", "tail", seqPreedit)
 	if w.native.before != "clean" || w.native.after != "tail" {
 		t.Fatalf("context after reset = (%q, %q)", w.native.before, w.native.after)
