@@ -1642,8 +1642,10 @@ func wlEmitKeyText(w *Window, xkbKeycode uint32) bool {
 		return false
 	}
 	// Do not synthesize xkb characters while zwp_text_input_v3 is actively composing.
+	// A key that still reaches wl_keyboard then is one the input method passed on
+	// (for example Enter after a commit), so it is not consumed by the IME.
 	if w.native.composing {
-		return w.native.textEnabled && seat.xkbMods&(ModControl|ModSuper) == 0
+		return false
 	}
 	if seat.xkbState == 0 {
 		return false

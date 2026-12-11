@@ -950,6 +950,25 @@ func TestMacOSCandidateMousePairingAndAppClickPreservesMarkedText(t *testing.T) 
 			t.Fatalf("orphaned MouseButtonEvent after disable during candidate click: %#v", evs)
 		}
 	}
+
+	// 5. Low1: a candidate press whose mouseUp: never arrives (modal loop) must not leave its bit
+	// set once text input is disabled: the next app click delivers both MouseButtonEvents.
+	w.SetTextInputEnabled(true)
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selSetMarked, nsStr("한"), nsRange{Location: 1, Length: 0}, noRange)
+		view.Send(selMouseDown, newTestMouseEvent(nsWindow, nsEventLeftDown, 50, 60))
+	})
+	ggwd.DrainEventsForTest()
+	w.SetTextInputEnabled(false)
+	ggwd.DrainEventsForTest()
+	ggwd.RunOnMainThreadForTest(func() {
+		view.Send(selMouseDown, newTestMouseEvent(nsWindow, nsEventLeftDown, 20, 20))
+		view.Send(selMouseUp, newTestMouseEvent(nsWindow, nsEventLeftUp, 20, 20))
+	})
+	evs = ggwd.DrainEventsForTest()
+	if len(evs) != 2 {
+		t.Fatalf("app click after a lost candidate mouseUp = %#v, want 2 MouseButtonEvents", evs)
+	}
 }
 
 func TestMacOSResetTextInputAndSeqStaleGuard(t *testing.T) {

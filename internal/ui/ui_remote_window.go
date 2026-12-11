@@ -266,7 +266,11 @@ func (w *remoteWindow) setTextInput(f func(t *remote.TextInput)) {
 }
 
 func (w *remoteWindow) noteRemoteInput(in *remote.Input) {
-	if in.Kind == remote.InputText && (in.Text != "" || in.HasReplacement) {
+	// The viewer's native window advances or trims its own surrounding text on a commit and on
+	// a composition that replaces surrounding text, so the app's next context must go again
+	// even when it equals the last one sent.
+	if (in.Kind == remote.InputText && (in.Text != "" || in.HasReplacement)) ||
+		(in.Kind == remote.InputComposition && in.HasReplacement) {
 		w.mu.Lock()
 		w.contextDirty = true
 		w.mu.Unlock()

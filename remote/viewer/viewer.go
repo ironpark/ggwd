@@ -31,7 +31,9 @@ import (
 	"image/png"
 	"io/fs"
 	"math"
+	"runtime"
 	"sync"
+	"weak"
 
 	"github.com/ironpark/ggwd"
 	"github.com/ironpark/ggwd/remote"
@@ -235,27 +237,38 @@ func SetCursor(w *ggwd.Window, c *remote.SetCursor) {
 }
 
 var (
-	viewerResetMu       sync.Mutex
-	viewerResetCounters = map[*ggwd.Window]uint64{}
+	viewerResetMu sync.Mutex
+	// viewerResetCounters is the last ResetCounter applied to each window. It is keyed weakly,
+	// and an entry goes away with its window, so closed windows do not accumulate here.
+	viewerResetCounters = map[weak.Pointer[ggwd.Window]]uint64{}
 )
 
 func claimResetCounter(w *ggwd.Window, counter uint64) bool {
 	if counter == 0 {
 		return false
 	}
+	key := weak.Make(w)
 	viewerResetMu.Lock()
 	defer viewerResetMu.Unlock()
-	if prev := viewerResetCounters[w]; counter <= prev {
+	prev, ok := viewerResetCounters[key]
+	if ok && counter <= prev {
 		return false
 	}
-	viewerResetCounters[w] = counter
+	if !ok {
+		runtime.AddCleanup(w, forgetResetCounter, key)
+	}
+	viewerResetCounters[key] = counter
 	return true
 }
 
-func clearResetCounter(w *ggwd.Window) {
+func forgetResetCounter(key weak.Pointer[ggwd.Window]) {
 	viewerResetMu.Lock()
-	delete(viewerResetCounters, w)
+	delete(viewerResetCounters, key)
 	viewerResetMu.Unlock()
+}
+
+func clearResetCounter(w *ggwd.Window) {
+	forgetResetCounter(weak.Make(w))
 }
 
 // SetTextInput applies the app's text input state to w: the platform's input methods then

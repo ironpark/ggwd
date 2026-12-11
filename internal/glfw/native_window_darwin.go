@@ -416,24 +416,24 @@ func (w *Window) platformCancelMousePress() {
 }
 
 func (w *Window) handleCocoaMouseDown(self, event objc.ID, button MouseButton) {
-	if w.native.ordered && w.native.textEnabled {
-		if w.hasMarkedText() {
-			if ctx := self.Send(sel_inputContext); ctx != 0 {
-				tx := w.beginKeyTransaction()
-				handled := cocoa.Send[bool](ctx, sel_handleEvent, event)
-				res := w.endKeyTransaction(tx, handled)
-				w.flushIMEEvents(res)
-				if handled {
-					if button >= 0 && button <= MouseButtonLast {
-						w.native.imeMouseButtons |= 1 << uint(button)
-					}
-					return
+	if w.native.ordered && w.native.textEnabled && w.hasMarkedText() {
+		if ctx := self.Send(sel_inputContext); ctx != 0 {
+			tx := w.beginKeyTransaction()
+			handled := cocoa.Send[bool](ctx, sel_handleEvent, event)
+			res := w.endKeyTransaction(tx, handled)
+			w.flushIMEEvents(res)
+			if handled {
+				if button >= 0 && button <= MouseButtonLast {
+					w.native.imeMouseButtons |= 1 << uint(button)
 				}
+				return
 			}
 		}
-		if button >= 0 && button <= MouseButtonLast {
-			w.native.imeMouseButtons &^= 1 << uint(button)
-		}
+	}
+	// The press goes to the app: whatever candidate press this button had is over,
+	// even one whose mouseUp: never came (a modal loop) or that outlived text input.
+	if button >= 0 && button <= MouseButtonLast {
+		w.native.imeMouseButtons &^= 1 << uint(button)
 	}
 	if button == MouseButton1 {
 		w.noteMouseDown(event)

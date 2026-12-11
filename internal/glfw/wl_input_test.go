@@ -523,8 +523,8 @@ func TestWLOrderedConsumedByIMEAndResetTextInput(t *testing.T) {
 		t.Fatalf("ordered=false composing key = %+v, want consumed=false", keys)
 	}
 
-	// 2. ordered=true while zwp_text_input_v3 composing: non-Ctrl/Super -> ConsumedByIME=true;
-	// Ctrl/Super shortcut -> ConsumedByIME=false.
+	// 2. ordered=true while zwp_text_input_v3 composing: a key that still arrives on
+	// wl_keyboard was passed on by the input method, so it is never ConsumedByIME.
 	keys = nil
 	w.SetTextInputOrdered(true)
 	seat.xkbMods = 0
@@ -535,8 +535,8 @@ func TestWLOrderedConsumedByIMEAndResetTextInput(t *testing.T) {
 	wlHandleKeyboardEvent(0, wlKeyboardEventKey, []wlArg{
 		wlArgUint(3), wlArgUint(0), wlArgUint(30), wlArgUint(wlKeyboardKeyStatePressed), // Ctrl+A
 	})
-	if len(keys) != 2 || !keys[0].consumed || keys[1].consumed {
-		t.Fatalf("ordered=true composing keys = %+v, want [true, false]", keys)
+	if len(keys) != 2 || keys[0].consumed || keys[1].consumed {
+		t.Fatalf("ordered=true composing keys = %+v, want [false, false]", keys)
 	}
 
 	// 3. ResetTextInput(upToSeq) stale guard + Wayland clear composition + SetTextInputContextAt.

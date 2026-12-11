@@ -562,6 +562,9 @@ func (w *Window) platformResetTextInput() {
 		wlResetInputContext(w)
 		return
 	}
+	// NOTE: callXIMSync inside ResetInputContext may hand back user key presses put back
+	// by libX11; IME events they produce while resettingIME is set do not advance
+	// imeUserSeq. This edge is accepted: the reset already passed its upToSeq guard.
 	_ = w.ResetInputContext()
 	if w.native.composing {
 		w.inputComposition("", 0, 0, true)

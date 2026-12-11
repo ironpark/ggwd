@@ -272,6 +272,25 @@ func TestWin32CharMessageConsumedAndResetGuards(t *testing.T) {
 		}
 	}
 
+	for _, tc := range []struct {
+		name string
+		mods ModifierKey
+		want bool
+	}{
+		{"plain", 0, true},
+		{"shift", ModShift, true},
+		{"alt", ModAlt, true},
+		{"ctrl", ModControl, false},
+		{"altgr_ctrl_alt", ModControl | ModAlt, true},
+		{"altgr_shift", ModControl | ModAlt | ModShift, true},
+		{"win", ModSuper, false},
+		{"ctrl_alt_win", ModControl | ModAlt | ModSuper, false},
+	} {
+		if got := win32CharPeekEligible(tc.mods); got != tc.want {
+			t.Errorf("%s: win32CharPeekEligible(%v) = %v, want %v", tc.name, tc.mods, got, tc.want)
+		}
+	}
+
 	w := &Window{native: newNativeWindowState()}
 	w.SetTextInputOrdered(true)
 	var comps []uint64

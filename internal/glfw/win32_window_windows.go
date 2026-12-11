@@ -812,7 +812,7 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 		}
 
 		consumedByIME := false
-		if uMsg == _WM_KEYDOWN && action == Press && window.native.textEnabled && window.native.ordered && mods&(ModControl|ModSuper) == 0 {
+		if uMsg == _WM_KEYDOWN && action == Press && window.native.textEnabled && window.native.ordered && win32CharPeekEligible(mods) {
 			consumedByIME = win32PeekCharConsumed(hWnd)
 		}
 
@@ -2818,6 +2818,16 @@ func (w *Window) pageHeight() float64 {
 		yscale = xscale
 	}
 	return logicalPageHeight(h, yscale)
+}
+
+// win32CharPeekEligible reports whether a WM_KEYDOWN with mods may be one whose
+// WM_CHAR is text rather than a shortcut: no Ctrl or Win, or AltGr, which Windows
+// reports as Ctrl+Alt (German AltGr+Q types '@').
+func win32CharPeekEligible(mods ModifierKey) bool {
+	if mods&ModSuper != 0 {
+		return false
+	}
+	return mods&ModControl == 0 || mods&ModAlt != 0
 }
 
 func isWin32CharMessageConsumed(msg uint32, wParam uintptr) bool {
