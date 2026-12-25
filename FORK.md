@@ -103,6 +103,10 @@ the OS has an event, so a call from another goroutine used to wait for the next 
 on the main thread itself, as in a native callback, they run at once instead of blocking
 forever.
 
+A queued event does not wait for the next OS event either. The loop does not start a wait while
+one is queued, and on macOS, where AppKit also calls back from its run loop inside the wait, as when
+the screens change, queuing one ends it.
+
 The events report what a GUI needs without polling: `MoveEvent`, `MouseEnterEvent`,
 `ClosedEvent`, `SystemColorModeEvent` and `MonitorEvent`, and `MouseMoveEvent` carries the
 modifier keys, as the button and scroll events do. GLFW's cursor position callback passes them

@@ -448,10 +448,11 @@ func (u *UserInterface) pumpEvents() error {
 		}
 		return glfw.PollEvents()
 	}
-	// A call on its way here sees waitingEvents and wakes the wait, or is seen here.
+	// A call on its way here sees waitingEvents and wakes the wait, or is seen here. So is an event
+	// queued since the last dispatch, as by a callback while a frame was drawn.
 	u.waitingEvents.Store(true)
 	defer u.waitingEvents.Store(false)
-	if u.pendingCalls.Load() > 0 {
+	if u.pendingCalls.Load() > 0 || u.hasQueuedEvents() {
 		return glfw.PollEvents()
 	}
 	if waitingForFrameCallback {

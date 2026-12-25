@@ -176,6 +176,9 @@ func (u *UserInterface) ScheduleFrame() {
 	u.renderingScheduled = true
 }
 
+// eventQueued does nothing, as the browser has no wait to end.
+func (u *UserInterface) eventQueued() {}
+
 // wakeLoop makes the next animation frame run an iteration.
 func (u *UserInterface) wakeLoop() {
 	u.ScheduleFrame()
