@@ -190,11 +190,15 @@ type Window struct {
 		cursorPos   CursorPosCallback
 		cursorEnter CursorEnterCallback
 		scroll      ScrollCallback
+		touch       TouchCallback
 		key         KeyCallback
 		character   CharCallback
 		charmods    CharModsCallback
 		drop        DropCallback
 	}
+
+	// touches are the touches that are down, with their last positions.
+	touches touchState
 
 	platform platformWindowState
 }

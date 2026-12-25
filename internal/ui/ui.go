@@ -155,6 +155,7 @@ type RunOptions struct {
 	// WindowOptions.Transparent instead.
 	ScreenTransparent        bool
 	SkipTaskbar              bool
+	TouchEvents              bool
 	SingleThread             bool
 	DisableHiDPI             bool
 	ApplePressAndHoldEnabled bool

@@ -108,6 +108,8 @@ The events report what a GUI needs without polling: `MoveEvent`, `MouseEnterEven
 modifier keys, as the button and scroll events do. GLFW's cursor position callback passes them
 for that, from the `NSEvent`, `GetKeyState` or the X event's state.
 
+On Windows, with `WindowsOptions.TouchEvents`, a touch is a `TouchEvent` from the pointer messages, and it makes no mouse events.
+
 Upstream chose a monitor for the game's one window with `SetMonitor`. Here a window chooses its
 own: `WindowOptions.Monitor` places it on a monitor before it is first shown, and
 `Window.SetPositionOn` moves it onto another. A monitor says where it is in the desktop with

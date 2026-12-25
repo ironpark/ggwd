@@ -290,7 +290,7 @@ Events carry a `Window *Window` field except for app-wide events
 | `MouseEnterEvent` | `Entered bool` | the cursor entered or left the client area |
 | `MouseButtonEvent` | `Button`, `Pressed`, `X, Y`, `Modifiers Mods` | modifiers held at the press, even one pressed while another window had the focus |
 | `ScrollEvent` | `X, Y float64`, `Modifiers Mods`, `Phase ScrollPhase` | in lines: a desktop wheel notch is one; the browser counts 20 DIP or the canvas's height a line |
-| `TouchEvent` | `ID TouchID`, `Phase`, `X, Y` | browser only for now |
+| `TouchEvent` | `ID TouchID`, `Phase`, `X, Y` | browser; Windows with `WindowsOptions.TouchEvents` |
 | `DropEvent` | `Files fs.FS` | |
 | `DragEvent` | `Phase DragPhase`, `X, Y float64`, `Files fs.FS` | macOS, Windows and Wayland file drag entered, moved, exited or ended; Files can be nil |
 
@@ -298,6 +298,8 @@ Coordinates in input events are DIP relative to the window's client area;
 `FrameEvent.Width` and `Height` are physical pixels. Multiply a DIP length by
 `Scale` to convert it to pixels. `Surface` is valid during the event only
 and is nil with `renderer.None`.
+
+On Windows, with `WindowsOptions.TouchEvents`, a touch gives `TouchEvent` and no mouse events, and no press-and-hold or gesture events either; without the option, a touch gives the mouse events that Windows makes.
 
 `Window.Close()` closes without a `CloseEvent`; that event is for the user's
 close button. Either way a `ClosedEvent` follows, and `Run` returns when no

@@ -85,6 +85,13 @@ type WindowsOptions struct {
 	//
 	// The default (zero) value is false, which means that an icon is shown on a taskbar.
 	SkipTaskbar bool
+
+	// TouchEvents delivers a touch as a [TouchEvent]. Windows then makes no mouse events from the
+	// touch, and no press-and-hold or gesture events either.
+	//
+	// The default (zero) value is false, which keeps the mouse events that Windows makes from a
+	// touch.
+	TouchEvents bool
 }
 
 // X11Options are the options of X11.
@@ -132,6 +139,7 @@ func toUIRunOptions(options *RunOptions) *ui.RunOptions {
 		InitUnfocused:            options.Browser.Unfocused,
 		ScreenTransparent:        options.Browser.Transparent,
 		SkipTaskbar:              options.Windows.SkipTaskbar,
+		TouchEvents:              options.Windows.TouchEvents,
 		SingleThread:             options.SingleThread,
 		DisableHiDPI:             options.Browser.DisableHiDPI,
 		ApplePressAndHoldEnabled: options.MacOS.PressAndHold,
