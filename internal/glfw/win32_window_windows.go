@@ -1342,11 +1342,11 @@ func windowState(w *Window) *win32WindowState {
 	return s
 }
 
-func decodeDPIChangedWParam(wParam _WPARAM) (xdpi, ydpi uint32, xscale, yscale float32) {
+func decodeDPIChangedWParam(wParam _WPARAM) (xdpi, ydpi uint32, xscale, yscale float64) {
 	xdpi = uint32(_LOWORD(uint32(wParam)))
 	ydpi = uint32(_HIWORD(uint32(wParam)))
-	xscale = float32(xdpi) / float32(_USER_DEFAULT_SCREEN_DPI)
-	yscale = float32(ydpi) / float32(_USER_DEFAULT_SCREEN_DPI)
+	xscale = float64(xdpi) / _USER_DEFAULT_SCREEN_DPI
+	yscale = float64(ydpi) / _USER_DEFAULT_SCREEN_DPI
 	return xdpi, ydpi, xscale, yscale
 }
 
@@ -1375,12 +1375,12 @@ func scaleLimitForDPI(limit int, oldDPI, newDPI uint32) int {
 	return scaled
 }
 
-func logicalPageHeight(pixelHeight int, yscale float32) float64 {
+func logicalPageHeight(pixelHeight int, yscale float64) float64 {
 	if pixelHeight <= 0 {
 		return 0
 	}
-	if yscale > 0 && !math.IsNaN(float64(yscale)) && !math.IsInf(float64(yscale), 0) {
-		return float64(pixelHeight) / float64(yscale)
+	if yscale > 0 && !math.IsNaN(yscale) && !math.IsInf(yscale, 0) {
+		return float64(pixelHeight) / yscale
 	}
 	return float64(pixelHeight)
 }
@@ -1541,8 +1541,8 @@ func (w *Window) createNativeWindow(wndconfig *wndconfig, fbconfig *fbconfig) er
 				return err
 			}
 			if xscale > 0 && yscale > 0 {
-				rect.right = int32(math.Round(float64(rect.right) * float64(xscale)))
-				rect.bottom = int32(math.Round(float64(rect.bottom) * float64(yscale)))
+				rect.right = int32(math.Round(float64(rect.right) * xscale))
+				rect.bottom = int32(math.Round(float64(rect.bottom) * yscale))
 			}
 		}
 
@@ -2114,10 +2114,10 @@ func (w *Window) platformGetWindowFrameSize() (left, top, right, bottom int, err
 	return -int(rect.left), -int(rect.top), int(rect.right) - width, int(rect.bottom) - height, nil
 }
 
-func (w *Window) platformGetWindowContentScale() (xscale, yscale float32, err error) {
+func (w *Window) platformGetWindowContentScale() (xscale, yscale float64, err error) {
 	if !microsoftgdk.IsXbox() && winver.IsWindows10AnniversaryUpdateOrGreater() && w.platform.handle != 0 {
 		if dpi := _GetDpiForWindow(w.platform.handle); dpi > 0 {
-			scale := float32(dpi) / _USER_DEFAULT_SCREEN_DPI
+			scale := float64(dpi) / _USER_DEFAULT_SCREEN_DPI
 			return scale, scale, nil
 		}
 	}

@@ -123,7 +123,7 @@ type platformLibraryWindowState struct {
 	root    _XID
 
 	// System content scale
-	contentScaleX, contentScaleY float32
+	contentScaleX, contentScaleY float64
 	// Helper window for IPC
 	helperWindowHandle _XID
 	// Invisible cursor for hidden cursor mode

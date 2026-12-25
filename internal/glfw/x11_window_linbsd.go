@@ -586,8 +586,8 @@ func createNativeWindow(window *Window, wndconfig *wndconfig, visual uintptr, de
 	height := wndconfig.height
 
 	if wndconfig.scaleToMonitor {
-		width = int(float32(width) * _glfw.platformWindow.contentScaleX)
-		height = int(float32(height) * _glfw.platformWindow.contentScaleY)
+		width = int(math.Round(float64(width) * _glfw.platformWindow.contentScaleX))
+		height = int(math.Round(float64(height) * _glfw.platformWindow.contentScaleY))
 	}
 
 	// Create a colormap based on the visual used by the current context
@@ -2302,7 +2302,7 @@ func (w *Window) x11GetWindowFrameSize() (left, top, right, bottom int, err erro
 	return left, top, right, bottom, nil
 }
 
-func (w *Window) x11GetWindowContentScale() (xscale, yscale float32, err error) {
+func (w *Window) x11GetWindowContentScale() (xscale, yscale float64, err error) {
 	xscale, yscale = _glfw.platformWindow.contentScaleX, _glfw.platformWindow.contentScaleY
 	if xscale <= 0 {
 		xscale = 1

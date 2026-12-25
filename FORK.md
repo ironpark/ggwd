@@ -128,6 +128,12 @@ frames on that thread, so it stood still for as long. `OSThread` now waits in
 the main run loop (`Waiter`, `glfw.MainRunLoopWaiter`), which a call wakes. The
 window's own events still wait for `pumpEvents`, and a nested loop waits as before.
 
+## The content scale is a float64
+
+GLFW gives a content scale as a `float32`, which most fractional scales do not fit: an output at 1.6
+was 1.600000023841858 to the app, and 2560 pixels there were not 1600. `GetContentScale` and its
+callback pass a `float64`, as each system's scale is worked out in one.
+
 ## Not done yet
 
 - IME composition on the event path in the browser, which still uses

@@ -743,8 +743,8 @@ func registerGLFWClasses() error {
 
 					contentRect := cocoa.SendRect(window.platform.view, sel_frame)
 					fbRect := cocoa.SendRectRect(window.platform.view, sel_convertRectToBacking, contentRect)
-					xscale := float32(fbRect.Size.Width / contentRect.Size.Width)
-					yscale := float32(fbRect.Size.Height / contentRect.Size.Height)
+					xscale := fbRect.Size.Width / contentRect.Size.Width
+					yscale := fbRect.Size.Height / contentRect.Size.Height
 
 					if xscale != window.platform.xscale || yscale != window.platform.yscale {
 						if window.platform.retina && window.platform.layer != 0 {
@@ -1638,14 +1638,14 @@ func (w *Window) platformGetWindowFrameSize() (left, top, right, bottom int, err
 	return left, top, right, bottom, nil
 }
 
-func (w *Window) platformGetWindowContentScale() (xscale, yscale float32, err error) {
+func (w *Window) platformGetWindowContentScale() (xscale, yscale float64, err error) {
 	pool := cocoa.NSAutoreleasePool_new()
 	defer pool.Release()
 
 	points := cocoa.SendRect(w.platform.view, sel_frame)
 	pixels := cocoa.SendRectRect(w.platform.view, sel_convertRectToBacking, points)
 
-	return float32(pixels.Size.Width / points.Size.Width), float32(pixels.Size.Height / points.Size.Height), nil
+	return pixels.Size.Width / points.Size.Width, pixels.Size.Height / points.Size.Height, nil
 }
 
 func (w *Window) platformIconifyWindow() {

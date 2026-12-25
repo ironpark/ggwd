@@ -319,8 +319,7 @@ func (w *Window) wlUpdateScale(rawScale float64) {
 	// 2. Fire callbacks strictly AFTER state/EGL updates:
 	//    contentScale -> windowSize -> framebufferSize.
 	if scaleChanged {
-		s := float32(newEffScale)
-		w.inputWindowContentScale(s, s)
+		w.inputWindowContentScale(newEffScale, newEffScale)
 	}
 	if sizeChanged {
 		w.inputWindowSize(newFBW, newFBH)
@@ -1090,8 +1089,8 @@ func (w *Window) wlGetWindowFrameSize() (left, top, right, bottom int, err error
 	return 0, 0, 0, 0, nil
 }
 
-func (w *Window) wlGetWindowContentScale() (xscale, yscale float32, err error) {
-	s := float32(w.wlEffectiveScale())
+func (w *Window) wlGetWindowContentScale() (xscale, yscale float64, err error) {
+	s := w.wlEffectiveScale()
 	if s <= 0 {
 		s = 1
 	}

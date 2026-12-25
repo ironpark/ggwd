@@ -117,7 +117,7 @@ type (
 	IconifyCallback         func(w *Window, iconified bool)
 	MaximizeCallback        func(w *Window, iconified bool)
 	FramebufferSizeCallback func(w *Window, width int, height int)
-	ContentScaleCallback    func(w *Window, x float32, y float32)
+	ContentScaleCallback    func(w *Window, x, y float64)
 	MouseButtonCallback     func(w *Window, button MouseButton, action Action, mods ModifierKey)
 	CursorPosCallback       func(w *Window, xpos float64, ypos float64, mods ModifierKey)
 	CursorEnterCallback     func(w *Window, entered bool)

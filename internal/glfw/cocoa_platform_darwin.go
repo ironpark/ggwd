@@ -33,7 +33,7 @@ type platformWindowState struct {
 
 	width, height     int
 	fbWidth, fbHeight int
-	xscale, yscale    float32
+	xscale, yscale    float64
 
 	cursorWarpDeltaX, cursorWarpDeltaY float64
 

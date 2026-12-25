@@ -472,7 +472,7 @@ func (m *Monitor) platformGetMonitorPos() (xpos, ypos int, ok bool) {
 	return int(bounds.X), int(bounds.Y), true
 }
 
-func (m *Monitor) platformGetMonitorContentScale() (xscale, yscale float32, err error) {
+func (m *Monitor) platformGetMonitorContentScale() (xscale, yscale float64, err error) {
 	// Always resolve the live NSScreen from [NSScreen screens] rather than
 	// dereferencing a cached unretained pointer: macOS may replace NSScreen
 	// objects and fire windowDidChangeBackingProperties before
@@ -489,8 +489,8 @@ func (m *Monitor) platformGetMonitorContentScale() (xscale, yscale float32, err 
 	}
 	pixels := cocoa.SendRectRect(screen, sel_convertRectToBacking, points)
 
-	return float32(pixels.Size.Width / points.Size.Width),
-		float32(pixels.Size.Height / points.Size.Height), nil
+	return pixels.Size.Width / points.Size.Width,
+		pixels.Size.Height / points.Size.Height, nil
 }
 
 func (m *Monitor) platformGetMonitorWorkarea() (xpos, ypos, width, height int) {

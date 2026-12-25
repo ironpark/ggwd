@@ -35,30 +35,30 @@ func wlRefreshMHzToHz(refreshMHz int32) int {
 
 // wlEstimateMonitorScale estimates the initial monitor scale factor. When
 // zxdg_output_v1 logical size is available alongside the transformed mode size,
-// it computes float32(effModeW)/float32(logicalW) to capture fractional scale;
+// it computes effModeW/logicalW to capture fractional scale;
 // otherwise it falls back to the integer wl_output.scale (minimum 1.0).
-func wlEstimateMonitorScale(effModeW, effModeH, logicalW, logicalH int, intScale int32) float32 {
+func wlEstimateMonitorScale(effModeW, effModeH, logicalW, logicalH int, intScale int32) float64 {
 	if logicalW > 0 && effModeW > 0 {
-		s := float32(effModeW) / float32(logicalW)
-		if s > 0 && !math.IsNaN(float64(s)) && !math.IsInf(float64(s), 0) {
+		s := float64(effModeW) / float64(logicalW)
+		if s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) {
 			return s
 		}
 	}
 	if logicalH > 0 && effModeH > 0 {
-		s := float32(effModeH) / float32(logicalH)
-		if s > 0 && !math.IsNaN(float64(s)) && !math.IsInf(float64(s), 0) {
+		s := float64(effModeH) / float64(logicalH)
+		if s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) {
 			return s
 		}
 	}
 	if intScale > 0 {
-		return float32(intScale)
+		return float64(intScale)
 	}
 	return 1
 }
 
 // wlComputeMonitorScale applies transform to raw hardware mode dimensions and
 // computes the monitor scale factor.
-func wlComputeMonitorScale(rawModeW, rawModeH int, transform int32, logicalW, logicalH int, intScale int32) float32 {
+func wlComputeMonitorScale(rawModeW, rawModeH int, transform int32, logicalW, logicalH int, intScale int32) float64 {
 	effW, effH := wlApplyOutputTransform(rawModeW, rawModeH, transform)
 	return wlEstimateMonitorScale(effW, effH, logicalW, logicalH, intScale)
 }
@@ -465,22 +465,22 @@ func (m *Monitor) wlGetMonitorID() string {
 	return wlFormatMonitorID(m.platform.wl.outputName, m.platform.wl.makeName, m.platform.wl.modelName, m.name)
 }
 
-func (m *Monitor) wlMonitorScaleFloat64() float64 {
+func (m *Monitor) wlMonitorScale() float64 {
 	sx, _, _ := m.wlGetMonitorContentScale()
-	if sx <= 0 || math.IsNaN(float64(sx)) || math.IsInf(float64(sx), 0) {
+	if sx <= 0 || math.IsNaN(sx) || math.IsInf(sx, 0) {
 		return 1
 	}
-	return float64(sx)
+	return sx
 }
 
 func (m *Monitor) wlGetMonitorPos() (xpos, ypos int, ok bool) {
-	scale := m.wlMonitorScaleFloat64()
+	scale := m.wlMonitorScale()
 	return int(math.Round(float64(m.platform.wl.x) * scale)),
 		int(math.Round(float64(m.platform.wl.y) * scale)),
 		true
 }
 
-func (m *Monitor) wlGetMonitorContentScale() (xscale, yscale float32, err error) {
+func (m *Monitor) wlGetMonitorContentScale() (xscale, yscale float64, err error) {
 	st := &m.platform.wl
 	modeW, modeH := st.currentMode.Width, st.currentMode.Height
 	if modeW <= 0 || modeH <= 0 {
@@ -500,7 +500,7 @@ func (m *Monitor) wlGetMonitorWorkarea() (xpos, ypos, width, height int) {
 	if w <= 0 || h <= 0 {
 		w, h = st.width, st.height
 	}
-	scale := m.wlMonitorScaleFloat64()
+	scale := m.wlMonitorScale()
 	if (w <= 0 || h <= 0) && st.logicalW > 0 && st.logicalH > 0 {
 		w = int(math.Round(float64(st.logicalW) * scale))
 		h = int(math.Round(float64(st.logicalH) * scale))

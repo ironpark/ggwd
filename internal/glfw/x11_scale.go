@@ -12,8 +12,11 @@ import (
 	"strings"
 )
 
+// maxX11Scale bounds the scale a setting may ask for: a larger one is no scale but a broken value.
+const maxX11Scale = math.MaxFloat32
+
 // parsePositiveScale parses a positive finite floating-point scale factor.
-func parsePositiveScale(raw string) (float32, bool) {
+func parsePositiveScale(raw string) (float64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, false
@@ -22,16 +25,15 @@ func parsePositiveScale(raw string) (float32, bool) {
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
 		return 0, false
 	}
-	scale := float32(v)
-	if math.IsInf(float64(scale), 0) || scale <= 0 {
+	if v > maxX11Scale {
 		return 0, false
 	}
-	return scale, true
+	return v, true
 }
 
 // parsePositiveDPI parses a positive finite X11 DPI value and converts it to a
 // content scale relative to the standard 96 DPI baseline.
-func parsePositiveDPI(raw string) (float32, bool) {
+func parsePositiveDPI(raw string) (float64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, false
@@ -40,8 +42,8 @@ func parsePositiveDPI(raw string) (float32, bool) {
 	if err != nil || math.IsNaN(dpi) || math.IsInf(dpi, 0) || dpi <= 0 {
 		return 0, false
 	}
-	scale := float32(dpi / 96.0)
-	if math.IsInf(float64(scale), 0) || scale <= 0 {
+	scale := dpi / 96.0
+	if scale > maxX11Scale || scale <= 0 {
 		return 0, false
 	}
 	return scale, true
@@ -50,7 +52,7 @@ func parsePositiveDPI(raw string) (float32, bool) {
 // parseXSettingsScale parses a freedesktop _XSETTINGS_SETTINGS binary property
 // payload and extracts the display scale from Xft/DPI (stored as DPI * 1024)
 // and/or Gdk/WindowScalingFactor.
-func parseXSettingsScale(data []byte) (float32, bool) {
+func parseXSettingsScale(data []byte) (float64, bool) {
 	// Header: byte-order (1), unused (3), serial (4), n_settings (4).
 	if len(data) < 12 {
 		return 0, false
@@ -70,9 +72,9 @@ func parseXSettingsScale(data []byte) (float32, bool) {
 	offset := 12
 
 	var (
-		xftScale float32
+		xftScale float64
 		hasXft   bool
-		gdkScale float32
+		gdkScale float64
 		hasGdk   bool
 	)
 
@@ -113,12 +115,12 @@ func parseXSettingsScale(data []byte) (float32, bool) {
 			switch name {
 			case "Xft/DPI":
 				if val > 0 {
-					xftScale = float32(float64(val) / (1024.0 * 96.0))
+					xftScale = float64(val) / (1024.0 * 96.0)
 					hasXft = xftScale > 0
 				}
 			case "Gdk/WindowScalingFactor":
 				if val > 0 {
-					gdkScale = float32(val)
+					gdkScale = float64(val)
 					hasGdk = gdkScale > 0
 				}
 			}
@@ -153,7 +155,7 @@ func parseXSettingsScale(data []byte) (float32, bool) {
 	return combineXSettingsScale(xftScale, hasXft, gdkScale, hasGdk)
 }
 
-func combineXSettingsScale(xftScale float32, hasXft bool, gdkScale float32, hasGdk bool) (float32, bool) {
+func combineXSettingsScale(xftScale float64, hasXft bool, gdkScale float64, hasGdk bool) (float64, bool) {
 	if hasXft && xftScale > 0 {
 		// Some desktops (e.g. XFCE) set Gdk/WindowScalingFactor=2 while leaving
 		// Xft/DPI at 96*1024; prefer the integer window scale in that case.
@@ -173,7 +175,7 @@ func combineXSettingsScale(xftScale float32, hasXft bool, gdkScale float32, hasG
 //  2. XSETTINGS _XSETTINGS_SETTINGS (Xft/DPI or Gdk/WindowScalingFactor) when non-1
 //  3. GDK_SCALE / QT_SCALE_FACTOR environment variables
 //  4. XSETTINGS scale (if 1.0) or default 1.0 (96 DPI)
-func resolveX11ContentScale(xftDPI string, xsettings []byte, getenv func(string) string) float32 {
+func resolveX11ContentScale(xftDPI string, xsettings []byte, getenv func(string) string) float64 {
 	if scale, ok := parsePositiveDPI(xftDPI); ok {
 		return scale
 	}

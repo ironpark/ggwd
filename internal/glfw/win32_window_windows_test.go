@@ -13,13 +13,14 @@ func TestDecodeDPIChangedWParam(t *testing.T) {
 	tests := []struct {
 		name       string
 		xdpi, ydpi uint32
-		wantX      float32
-		wantY      float32
+		wantX      float64
+		wantY      float64
 	}{
 		{name: "100%", xdpi: 96, ydpi: 96, wantX: 1.0, wantY: 1.0},
 		{name: "125%", xdpi: 120, ydpi: 120, wantX: 1.25, wantY: 1.25},
 		{name: "150%", xdpi: 144, ydpi: 144, wantX: 1.5, wantY: 1.5},
 		{name: "200%", xdpi: 192, ydpi: 192, wantX: 2.0, wantY: 2.0},
+		{name: "160%, which a float32 cannot hold", xdpi: 154, ydpi: 154, wantX: 154.0 / 96, wantY: 154.0 / 96},
 		{name: "asymmetric LOWORD=X HIWORD=Y", xdpi: 144, ydpi: 192, wantX: 1.5, wantY: 2.0},
 	}
 	for _, tc := range tests {
@@ -158,7 +159,7 @@ func TestLogicalPageHeight(t *testing.T) {
 	tests := []struct {
 		name        string
 		pixelHeight int
-		scale       float32
+		scale       float64
 		want        float64
 	}{
 		{name: "100%", pixelHeight: 800, scale: 1.0, want: 800},
@@ -167,8 +168,8 @@ func TestLogicalPageHeight(t *testing.T) {
 		{name: "200%", pixelHeight: 1600, scale: 2.0, want: 800},
 		{name: "zero scale falls back to pixel height", pixelHeight: 800, scale: 0, want: 800},
 		{name: "negative scale falls back to pixel height", pixelHeight: 800, scale: -1.5, want: 800},
-		{name: "NaN scale falls back to pixel height", pixelHeight: 800, scale: float32(math.NaN()), want: 800},
-		{name: "Inf scale falls back to pixel height", pixelHeight: 800, scale: float32(math.Inf(1)), want: 800},
+		{name: "NaN scale falls back to pixel height", pixelHeight: 800, scale: math.NaN(), want: 800},
+		{name: "Inf scale falls back to pixel height", pixelHeight: 800, scale: math.Inf(1), want: 800},
 		{name: "non-positive height returns 0", pixelHeight: 0, scale: 2.0, want: 0},
 	}
 	for _, tc := range tests {
