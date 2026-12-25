@@ -17,6 +17,7 @@
 package ui
 
 import (
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -168,6 +169,17 @@ func (u *UserInterface) wakeLoop() {
 	// The main thread can be blocked in WaitEvents; wake it. PostEmptyEvent is concurrent safe.
 	if err := glfw.PostEmptyEvent(); err != nil {
 		u.setError(err)
+	}
+}
+
+// eventQueued ends the wait for OS events, if the main thread is in one, for an event just queued.
+// AppKit calls back from its run loop inside of the wait, as when the screens change, and the wait
+// goes on without an NSEvent. The one posted here is taken by the poll that ends the wait, so it
+// runs no iteration of its own. On other systems a callback comes from an event, which has ended
+// the wait.
+func (u *UserInterface) eventQueued() {
+	if runtime.GOOS == "darwin" && u.waitingEvents.Load() {
+		u.wakeLoop()
 	}
 }
 

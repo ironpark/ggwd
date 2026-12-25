@@ -458,8 +458,20 @@ func (u *UserInterface) runBackgroundFrame() (err error) {
 // pushEvent queues an event for the app. It can be called from any thread.
 func (u *UserInterface) pushEvent(ev Event) {
 	u.eventsMu.Lock()
+	first := len(u.events) == 0
 	u.events = append(u.events, ev)
 	u.eventsMu.Unlock()
+	// The others in the queue go with the first.
+	if first {
+		u.eventQueued()
+	}
+}
+
+// hasQueuedEvents reports whether events wait to be dispatched.
+func (u *UserInterface) hasQueuedEvents() bool {
+	u.eventsMu.Lock()
+	defer u.eventsMu.Unlock()
+	return len(u.events) > 0
 }
 
 // DrainEvents returns and clears any queued events. Intended for internal tests.
