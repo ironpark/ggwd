@@ -60,6 +60,23 @@ type OSThread struct {
 
 	// goroutine is the ID of the goroutine running Loop, or 0 when none runs it.
 	goroutine atomic.Uint64
+
+	// waiter is what the thread waits in for its next call, if anything.
+	waiter atomic.Pointer[Waiter]
+
+	// offered counts the calls on their way to funcs, which none has received yet.
+	offered atomic.Int64
+}
+
+// Waiter is a wait the OS is served in, for a thread that others beside the caller need: on macOS,
+// a web view gets its input and puts up its frames on the main thread, and would stand still for as
+// long as the thread waits to be called.
+type Waiter interface {
+	// Wait serves the OS until Wake, or for a while. It is called on the thread.
+	Wait()
+
+	// Wake ends the Wait that runs, or else the next one. It is called from any goroutine.
+	Wake()
 }
 
 // NewOSThread creates a new thread.
@@ -84,7 +101,7 @@ func (t *OSThread) Loop(ctx context.Context) error {
 
 	t.goroutine.Store(goroutineID())
 	defer t.goroutine.Store(0)
-	return t.loop(ctx)
+	return t.loop(ctx, false)
 }
 
 // IsCurrent reports whether it is called on the thread, from the goroutine running Loop: a Call
@@ -128,13 +145,35 @@ func (t *OSThread) LoopAndStop(ctx context.Context) error {
 //
 // NestedLoop must be called on the OS thread running Loop, from within a function invoked by Loop.
 func (t *OSThread) NestedLoop(ctx context.Context) error {
-	return t.loop(ctx)
+	return t.loop(ctx, true)
 }
 
-func (t *OSThread) loop(ctx context.Context) error {
+// SetWaiter makes Loop wait in w between calls. NestedLoop does not: it runs in the middle of
+// something that already serves the OS.
+func (t *OSThread) SetWaiter(w Waiter) {
+	t.waiter.Store(&w)
+}
+
+// wake ends the thread's wait in its Waiter, if it has one.
+func (t *OSThread) wake() {
+	if w := t.waiter.Load(); w != nil {
+		(*w).Wake()
+	}
+}
+
+func (t *OSThread) loop(ctx context.Context, nested bool) error {
+	if !nested {
+		defer context.AfterFunc(ctx, t.wake)()
+	}
 	for {
+		// A call counts itself before it wakes the thread, so it is seen here or ends the wait.
+		if w := t.waiter.Load(); w != nil && !nested && t.offered.Load() == 0 && ctx.Err() == nil {
+			(*w).Wait()
+			continue
+		}
 		select {
 		case item := <-t.funcs:
+			t.offered.Add(-1)
 			t.runItem(item)
 		case <-ctx.Done():
 			return ctx.Err()
@@ -171,9 +210,12 @@ func (t *OSThread) stop() {
 // Call blocks if Loop is not called.
 func (t *OSThread) Call(f func()) error {
 	done := doneChans.Get().(chan struct{})
+	t.offered.Add(1)
+	t.wake()
 	select {
 	case t.funcs <- queueItem{f: f, done: done}:
 	case <-t.stopped:
+		t.offered.Add(-1)
 		doneChans.Put(done)
 		logDiscardedCall()
 		return ErrThreadStopped
@@ -203,10 +245,13 @@ func (t *OSThread) private() {
 //
 // Do not call CallAsync from the same thread. CallAsync would block forever.
 func (t *OSThread) CallAsync(f func()) error {
+	t.offered.Add(1)
+	t.wake()
 	select {
 	case t.funcs <- queueItem{f: f}:
 		return nil
 	case <-t.stopped:
+		t.offered.Add(-1)
 		logDiscardedCall()
 		return ErrThreadStopped
 	}

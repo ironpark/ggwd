@@ -64,6 +64,7 @@ func (u *UserInterface) runMultiThread(options *RunOptions, initMain func() erro
 		if initErr != nil {
 			return errors.Join(initErr, u.renderer.Stop())
 		}
+		serveOSBetweenCalls(u.mainThread)
 
 		return u.loopFrames(start)
 	})

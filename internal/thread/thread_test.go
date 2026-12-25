@@ -271,3 +271,94 @@ func TestOSThreadCallZeroAllocs(t *testing.T) {
 		t.Errorf("OSThread.Call allocs = %v, want 0", allocs)
 	}
 }
+
+// osWait is a wait like a run loop's: a wake is kept until a wait takes it.
+type osWait struct {
+	woken  chan struct{}
+	served chan struct{} // what the OS has for the thread
+	count  atomic.Int32
+}
+
+func (w *osWait) Wait() {
+	select {
+	case <-w.woken:
+	case <-w.served:
+		w.count.Add(1)
+	}
+}
+
+func (w *osWait) Wake() {
+	select {
+	case w.woken <- struct{}{}:
+	default:
+	}
+}
+
+func TestWaiterServesBetweenCalls(t *testing.T) {
+	th := thread.NewOSThread()
+	w := &osWait{woken: make(chan struct{}, 1), served: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = th.LoopAndStop(ctx)
+	}()
+	if err := th.Call(func() { th.SetWaiter(w) }); err != nil {
+		t.Fatal(err)
+	}
+
+	// With no call to run, the thread serves the OS.
+	for range 3 {
+		select {
+		case w.served <- struct{}{}:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the thread served nothing while no call was there")
+		}
+	}
+
+	// Calls from many goroutines all run, and each ends the wait.
+	var ran atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for range 500 {
+				if i%2 == 0 {
+					_ = th.Call(func() { ran.Add(1) })
+				} else {
+					_ = th.CallAsync(func() { ran.Add(1) })
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if err := th.Call(func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ran.Load(); got != 4000 {
+		t.Errorf("calls run = %d, want 4000", got)
+	}
+
+	// A nested loop leaves the OS to what it is nested in.
+	served := w.count.Load()
+	if err := th.Call(func() {
+		nested, end := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer end()
+		_ = th.NestedLoop(nested)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.count.Load(); got != served {
+		t.Errorf("a nested loop waited in the waiter")
+	}
+
+	// The end of the loop ends the wait, and calls after it return.
+	cancel()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop did not end")
+	}
+	if err := th.Call(func() {}); !errors.Is(err, thread.ErrThreadStopped) {
+		t.Errorf("Call after the end = %v, want ErrThreadStopped", err)
+	}
+}

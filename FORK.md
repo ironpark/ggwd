@@ -120,6 +120,14 @@ of its own. The main thread's loop has no pool around the functions it is
 handed, so without one every object they autoreleased lived as long as the
 process.
 
+## The main thread serves AppKit between calls
+
+On macOS the main thread waited on a channel while the loop's goroutine drew and
+presented a frame. A web view in the window gets its input and puts up its
+frames on that thread, so it stood still for as long. `OSThread` now waits in
+the main run loop (`Waiter`, `glfw.MainRunLoopWaiter`), which a call wakes. The
+window's own events still wait for `pumpEvents`, and a nested loop waits as before.
+
 ## Not done yet
 
 - IME composition on the event path in the browser, which still uses
