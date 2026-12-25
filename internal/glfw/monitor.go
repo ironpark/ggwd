@@ -232,7 +232,7 @@ func (m *Monitor) GetWorkarea() (xpos, ypos, width, height int, err error) {
 
 // GetPhysicalSize is not implemented.
 
-func (m *Monitor) GetContentScale() (xscale, yscale float32, err error) {
+func (m *Monitor) GetContentScale() (xscale, yscale float64, err error) {
 	if !_glfw.initialized {
 		return 0, 0, NotInitialized
 	}

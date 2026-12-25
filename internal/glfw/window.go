@@ -68,7 +68,7 @@ func (w *Window) inputFramebufferSize(width, height int) {
 	}
 }
 
-func (w *Window) inputWindowContentScale(xscale, yscale float32) {
+func (w *Window) inputWindowContentScale(xscale, yscale float64) {
 	if w.callbacks.scale != nil {
 		w.callbacks.scale(w, xscale, yscale)
 	}
@@ -546,7 +546,7 @@ func (w *Window) GetFrameSize() (left, top, right, bottom int, err error) {
 	return w.platformGetWindowFrameSize()
 }
 
-func (w *Window) GetContentScale() (xscale, yscale float32, err error) {
+func (w *Window) GetContentScale() (xscale, yscale float64, err error) {
 	if !_glfw.initialized {
 		return 0, 0, NotInitialized
 	}

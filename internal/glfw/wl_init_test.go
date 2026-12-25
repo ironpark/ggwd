@@ -76,10 +76,11 @@ func TestWLMonitorScaleEstimation(t *testing.T) {
 		logicalW  int
 		logicalH  int
 		intScale  int32
-		want      float32
+		want      float64
 	}{
 		{"4k 1.5x fractional", 3840, 2160, 0, 2560, 1440, 2, 1.5},
 		{"qhd 1.25x fractional", 2560, 1440, 0, 2048, 1152, 2, 1.25},
+		{"qhd 1.6x fractional", 2560, 1440, 0, 1600, 900, 2, 1.6},
 		{"4k 2x integer via logical", 3840, 2160, 0, 1920, 1080, 2, 2.0},
 		{"1080p 1x via logical", 1920, 1080, 0, 1920, 1080, 1, 1.0},
 		{"rotated 90 4k 2x", 3840, 2160, 1, 1080, 1920, 2, 2.0},
@@ -96,7 +97,7 @@ func TestWLMonitorScaleEstimation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := wlComputeMonitorScale(tc.rawW, tc.rawH, tc.transform, tc.logicalW, tc.logicalH, tc.intScale)
-			if math.Abs(float64(got-tc.want)) > 1e-5 {
+			if got != tc.want {
 				t.Errorf("wlComputeMonitorScale(...) = %v, want %v", got, tc.want)
 			}
 		})
@@ -212,7 +213,7 @@ func TestWLOutputEventStateMachine(t *testing.T) {
 
 	// Rotated 90°: 3840x2160 -> effective 2160x3840; logicalW=1440 -> scale = 2160/1440 = 1.5
 	sx, sy, err := m.wlGetMonitorContentScale()
-	if err != nil || math.Abs(float64(sx-1.5)) > 1e-5 || sx != sy {
+	if err != nil || sx != 1.5 || sx != sy {
 		t.Errorf("wlGetMonitorContentScale() = (%v, %v, %v), want (1.5, 1.5, nil)", sx, sy, err)
 	}
 

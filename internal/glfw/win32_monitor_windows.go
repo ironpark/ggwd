@@ -240,7 +240,7 @@ func (m *Monitor) restoreVideoModeWin32() {
 	}
 }
 
-func getMonitorContentScaleWin32(handle _HMONITOR) (xscale, yscale float32, err error) {
+func getMonitorContentScaleWin32(handle _HMONITOR) (xscale, yscale float64, err error) {
 	var xdpi, ydpi uint32
 
 	if winver.IsWindows8Point1OrGreater() {
@@ -260,8 +260,8 @@ func getMonitorContentScaleWin32(handle _HMONITOR) (xscale, yscale float32, err 
 		ydpi = uint32(_GetDeviceCaps(dc, _LOGPIXELSY))
 	}
 
-	xscale = float32(xdpi) / _USER_DEFAULT_SCREEN_DPI
-	yscale = float32(ydpi) / _USER_DEFAULT_SCREEN_DPI
+	xscale = float64(xdpi) / _USER_DEFAULT_SCREEN_DPI
+	yscale = float64(ydpi) / _USER_DEFAULT_SCREEN_DPI
 	return
 }
 
@@ -283,7 +283,7 @@ func (m *Monitor) platformGetMonitorPos() (xpos, ypos int, ok bool) {
 	return int(dm.dmPosition.x), int(dm.dmPosition.y), true
 }
 
-func (m *Monitor) platformGetMonitorContentScale() (xscale, yscale float32, err error) {
+func (m *Monitor) platformGetMonitorContentScale() (xscale, yscale float64, err error) {
 	if microsoftgdk.IsXbox() {
 		return 1, 1, nil
 	}

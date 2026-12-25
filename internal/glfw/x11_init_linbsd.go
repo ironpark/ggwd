@@ -1020,7 +1020,7 @@ func selectRootPropertyChanges(root _XID) {
 // getSystemContentScale retrieves the system content scale from Xft.dpi,
 // XSETTINGS (_XSETTINGS_SETTINGS), or GDK_SCALE / QT_SCALE_FACTOR, defaulting
 // to 1.0 (96 DPI).
-func getSystemContentScale() (xscale, yscale float32) {
+func getSystemContentScale() (xscale, yscale float64) {
 	// NOTE: Basing the scale on Xft.dpi where available provides the most
 	//       consistent user experience (matches Qt, Gtk, etc). When Xft.dpi
 	//       is unset, fall back to XSETTINGS and toolkit scale env vars before

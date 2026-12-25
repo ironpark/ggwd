@@ -59,13 +59,14 @@ func buildXSettingsPayload(bo binary.AppendByteOrder, entries []xsettingsEntry) 
 func TestParsePositiveDPI(t *testing.T) {
 	tests := []struct {
 		in     string
-		want   float32
+		want   float64
 		wantOK bool
 	}{
 		{"96", 1.0, true},
 		{"120", 1.25, true},
 		{"144", 1.5, true},
 		{"192", 2.0, true},
+		{"106", 106.0 / 96, true}, // a float32 cannot hold it
 		{" 168 \n", 1.75, true},
 		{"", 0, false},
 		{"   ", 0, false},
@@ -83,7 +84,7 @@ func TestParsePositiveDPI(t *testing.T) {
 			t.Errorf("parsePositiveDPI(%q) ok = %v, want %v", tc.in, ok, tc.wantOK)
 			continue
 		}
-		if ok && math.Abs(float64(got-tc.want)) > 1e-6 {
+		if ok && got != tc.want {
 			t.Errorf("parsePositiveDPI(%q) = %v, want %v", tc.in, got, tc.want)
 		}
 	}
@@ -176,7 +177,7 @@ func TestResolveX11ContentScale(t *testing.T) {
 		xftDPI    string
 		xsettings []byte
 		env       map[string]string
-		want      float32
+		want      float64
 	}{
 		{
 			name:      "Xft.dpi wins over XSETTINGS and env",
@@ -228,6 +229,13 @@ func TestResolveX11ContentScale(t *testing.T) {
 			want: 1.75,
 		},
 		{
+			name: "QT_SCALE_FACTOR keeps its precision",
+			env: map[string]string{
+				"QT_SCALE_FACTOR": "1.6",
+			},
+			want: 1.6,
+		},
+		{
 			name:      "KDE removes Xft.dpi when reset to 96 DPI",
 			xftDPI:    "",
 			xsettings: xsettings1x,
@@ -243,7 +251,7 @@ func TestResolveX11ContentScale(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := resolveX11ContentScale(tc.xftDPI, tc.xsettings, envMap(tc.env))
-			if math.Abs(float64(got-tc.want)) > 1e-6 {
+			if got != tc.want {
 				t.Errorf("resolveX11ContentScale() = %v, want %v", got, tc.want)
 			}
 		})

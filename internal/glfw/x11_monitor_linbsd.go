@@ -341,7 +341,7 @@ func (m *Monitor) x11GetMonitorPos() (xpos, ypos int, ok bool) {
 	return int(ci.X), int(ci.Y), true
 }
 
-func (m *Monitor) x11GetMonitorContentScale() (xscale, yscale float32, err error) {
+func (m *Monitor) x11GetMonitorContentScale() (xscale, yscale float64, err error) {
 	xscale, yscale = _glfw.platformWindow.contentScaleX, _glfw.platformWindow.contentScaleY
 	if xscale <= 0 {
 		xscale = 1

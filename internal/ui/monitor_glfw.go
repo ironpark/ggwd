@@ -255,7 +255,7 @@ func (m *monitors) update() error {
 			if sx == 0 {
 				continue
 			}
-			contentScale = float64(sx)
+			contentScale = sx
 			break
 		}
 

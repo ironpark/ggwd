@@ -232,7 +232,7 @@ func TestWLAtomicScaleUpdateCallbackOrder(t *testing.T) {
 	w.platform.wl.viewport = 1
 
 	var order []string
-	w.callbacks.scale = func(win *Window, xs, ys float32) {
+	w.callbacks.scale = func(win *Window, xs, ys float64) {
 		order = append(order, "scale")
 		// Verify fbWidth/fbHeight are ALREADY updated atomically before callback fires.
 		if win.platform.wl.fbWidth != 1200 || win.platform.wl.fbHeight != 900 {
@@ -436,7 +436,13 @@ func TestWLSetWindowSizeWithViewportKeepsScale(t *testing.T) {
 
 	// The fractional scale then arrives: the logical size stays, the buffer follows.
 	w.platform.wl.fractionalScale120 = 192
+	var reported float64
+	w.callbacks.scale = func(_ *Window, xs, _ float64) { reported = xs }
 	w.wlUpdateScale(1.6)
+	// 1.6 exactly: a float32 on the way would make it 1.600000023841858.
+	if xs, ys, _ := w.wlGetWindowContentScale(); xs != 1.6 || ys != 1.6 || reported != 1.6 {
+		t.Errorf("content scale = %v, %v, reported %v, want 1.6", xs, ys, reported)
+	}
 	if lw, lh := w.platform.wl.logicalWidth, w.platform.wl.logicalHeight; lw != 280 || lh != 300 {
 		t.Errorf("logical size at 1.6x = %dx%d, want 280x300", lw, lh)
 	}

@@ -579,7 +579,7 @@ func (u *glfwBackend) registerWindowPosCallback() error {
 //
 // registerWindowContentScaleCallback must be called from the main thread.
 func (u *glfwBackend) registerWindowContentScaleCallback() error {
-	_, err := u.window.SetContentScaleCallback(func(_ *glfw.Window, xscale, _ float32) {
+	_, err := u.window.SetContentScaleCallback(func(_ *glfw.Window, xscale, _ float64) {
 		if err := theMonitors.update(); err != nil {
 			u.ui.setError(err)
 			return
@@ -612,7 +612,7 @@ func (u *glfwBackend) registerWindowContentScaleCallback() error {
 					}
 					s := u.windowDeviceScaleFactor(m)
 					if s <= 0 && xscale > 0 {
-						s = float64(xscale)
+						s = xscale
 					}
 					ww := int(math.Round(dipFromGLFWPixel(float64(gw), s)))
 					wh := int(math.Round(dipFromGLFWPixel(float64(gh), s)))
@@ -1158,7 +1158,7 @@ func initialWindowSizeForCreate(widthInDIP, heightInDIP int, deviceScaleFactor f
 func (u *glfwBackend) windowDeviceScaleFactor(m *Monitor) float64 {
 	if (runtime.GOOS == "windows" || isWaylandPlatform()) && u.window != nil {
 		if sx, _, err := u.window.GetContentScale(); err == nil && sx > 0 {
-			return float64(sx)
+			return sx
 		}
 	}
 	if m != nil {

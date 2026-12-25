@@ -146,7 +146,7 @@ func (m *Monitor) platformGetMonitorPos() (xpos, ypos int, ok bool) {
 	return m.x11GetMonitorPos()
 }
 
-func (m *Monitor) platformGetMonitorContentScale() (xscale, yscale float32, err error) {
+func (m *Monitor) platformGetMonitorContentScale() (xscale, yscale float64, err error) {
 	if activePlatform == PlatformWayland {
 		return m.wlGetMonitorContentScale()
 	}
@@ -260,7 +260,7 @@ func (w *Window) platformGetWindowFrameSize() (left, top, right, bottom int, err
 	return w.x11GetWindowFrameSize()
 }
 
-func (w *Window) platformGetWindowContentScale() (xscale, yscale float32, err error) {
+func (w *Window) platformGetWindowContentScale() (xscale, yscale float64, err error) {
 	if activePlatform == PlatformWayland {
 		return w.wlGetWindowContentScale()
 	}
